@@ -43,6 +43,7 @@ class IndexLog(Base):
     status = Column(String(128), nullable=False)
     error_message = Column(Text)
     retry_count = Column(Integer, nullable=False, default=0)
+    chunk_hashes = Column(Text, nullable=True)
 
     __table_args__ = (
         UniqueConstraint('source', 'source_type', name='uix_source_source_type'),
