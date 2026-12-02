@@ -1,0 +1,9 @@
+schema: agentic-repo-change
+created: 2026-12-02
+requirement: "Add index-time Contextual Retrieval prefix, Question Gen enrichment, and shadow collection canary/rollback CLI ragctl"
+grillMode: "none"
+changeType: "feature"
+workflowMode: "spec-first"
+governanceMode: "supervised"
+level: "L2"
+levelReason: "Touches Graphify AST architectural hub: preprocess/index_log/__init__.py (43 inbound refs), preprocess/index_log/index_log_helper.py (21 inbound refs)"
