@@ -60,6 +60,54 @@ def test_tier1_missing_owner_quarantined_and_blocks_indexing():
     assert log.status == Status.QUARANTINED
     assert not job.hybrid_indexer.index_chunks.called
 
+    # Tier 1 with owner present but sensitivity=None must ALSO be quarantined
+    log_no_sens = SimpleNamespace(
+        id="doc-t1-nosens",
+        source="data/input/policy2.pdf",
+        source_type=SourceType.PDF.value,
+        checksum="sum2",
+        tier=1,
+        owner="alice",
+        sensitivity=None,
+        status=Status.PENDING,
+        error_message=None,
+    )
+    with (
+        patch("preprocess.doc_embedding_job.DocumentLoaderFactory.get_loader", return_value=mock_loader),
+        patch("preprocess.doc_embedding_job.DocumentLoaderFactory.get_spliter", return_value=mock_splitter),
+        patch("preprocess.doc_embedding_job.os.makedirs"),
+    ):
+        job._process_document(log_no_sens)
+    assert log_no_sens.status == Status.QUARANTINED
+
+    # Happy-path propagation + malformed acl_groups resilience
+    log_ok = SimpleNamespace(
+        id="doc-t1-ok",
+        source="data/input/policy3.pdf",
+        source_type=SourceType.PDF.value,
+        checksum="sum3",
+        tier=1,
+        owner="alice",
+        sensitivity="restricted",
+        acl_groups="[eng, sec",
+        status=Status.PENDING,
+        error_message=None,
+        chunk_hashes=None,
+    )
+    with (
+        patch("preprocess.doc_embedding_job.DocumentLoaderFactory.get_loader", return_value=mock_loader),
+        patch("preprocess.doc_embedding_job.DocumentLoaderFactory.get_spliter", return_value=mock_splitter),
+        patch("preprocess.doc_embedding_job.os.makedirs"),
+    ):
+        job._process_document(log_ok)
+    assert job.hybrid_indexer.index_chunks.called
+    indexed_chunks = job.hybrid_indexer.index_chunks.call_args.args[0]
+    assert indexed_chunks[0].metadata["owner"] == "alice"
+    assert indexed_chunks[0].metadata["sensitivity"] == "restricted"
+    assert indexed_chunks[0].metadata["tier"] == 1
+    assert indexed_chunks[0].metadata["status"] == "INDEXED"
+    assert isinstance(indexed_chunks[0].metadata["acl_groups"], list)
+
 
 def test_quality_gate_quarantines_garbled_and_pii():
     """AC2: Empty, garbled, or PII-containing chunks are quarantined."""

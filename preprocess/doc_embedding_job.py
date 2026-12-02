@@ -381,11 +381,24 @@ class DocEmbeddingJob:
             # Add metadata, and filter out the empty page_content
             parent_docs = [doc for doc in documents if doc.page_content]
             acl_raw = getattr(log, "acl_groups", None)
-            acl_groups = json.loads(acl_raw) if isinstance(acl_raw, str) and acl_raw.startswith("[") else (acl_raw or [])
+            if isinstance(acl_raw, list):
+                acl_groups = acl_raw
+            elif isinstance(acl_raw, str) and acl_raw.strip():
+                try:
+                    parsed_acl = json.loads(acl_raw)
+                    acl_groups = parsed_acl if isinstance(parsed_acl, list) else [str(parsed_acl)]
+                except (ValueError, TypeError):
+                    acl_groups = [g.strip() for g in acl_raw.split(",") if g.strip()]
+            else:
+                acl_groups = []
+
+            raw_sensitivity = getattr(log, "sensitivity", None)
+            raw_tier = getattr(log, "tier", None)
+            tier_val = raw_tier if raw_tier is not None else 3
             gov_meta = {
                 "owner": getattr(log, "owner", None),
-                "sensitivity": getattr(log, "sensitivity", None) or "internal",
-                "tier": getattr(log, "tier", None) if getattr(log, "tier", None) is not None else 3,
+                "sensitivity": raw_sensitivity,
+                "tier": tier_val,
                 "acl_groups": acl_groups,
                 "supersedes": getattr(log, "supersedes", None),
             }
@@ -400,6 +413,7 @@ class DocEmbeddingJob:
                 self.logger.warning(f"Document quarantined ({log.source}): {log.error_message}")
                 return
 
+            effective_sensitivity = raw_sensitivity or "internal"
             all_child_docs: List[Document] = []
             for doc in parent_docs:
                 parent_chunk_id = get_id()
@@ -416,7 +430,7 @@ class DocEmbeddingJob:
                     "page_no": doc.metadata.get("page_no", doc.metadata.get("page")),
                     "content_hash": doc.metadata.get("content_hash") or compute_chunk_hash(doc.page_content),
                     "owner": gov_meta["owner"],
-                    "sensitivity": gov_meta["sensitivity"],
+                    "sensitivity": effective_sensitivity,
                     "tier": gov_meta["tier"],
                     "acl_groups": gov_meta["acl_groups"],
                     "status": "INDEXED",
