@@ -116,3 +116,35 @@ class VectorStoreHelper:
         except Exception as e:
             self.logger.error(f"Error removing embeddings: {str(e)}")
             raise
+
+    def remove_chunks_by_ids(self, chunk_ids: list[str]) -> None:
+        """Remove specific chunks by chunk_id/trunk_id for incremental diffing."""
+        if not chunk_ids:
+            return
+        try:
+            if isinstance(self.vector_store, QdrantVectorStore):
+                from qdrant_client.http.models import MatchAny
+
+                client = self.vector_store.client
+                collection_name = self.vector_store.collection_name
+                chunk_filter = Filter(
+                    should=[
+                        FieldCondition(
+                            key="metadata.chunk_id",
+                            match=MatchAny(any=chunk_ids),
+                        ),
+                        FieldCondition(
+                            key="metadata.trunk_id",
+                            match=MatchAny(any=chunk_ids),
+                        ),
+                    ]
+                )
+                client.delete(
+                    collection_name=collection_name,
+                    points_selector=chunk_filter,
+                )
+            elif hasattr(self.vector_store, "delete"):
+                self.vector_store.delete(chunk_ids)
+        except Exception as e:
+            self.logger.error(f"Error removing chunks by ids: {str(e)}")
+            raise

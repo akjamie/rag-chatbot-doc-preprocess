@@ -12,10 +12,16 @@ from langchain_core.documents import Document
 
 from config.common_settings import CommonConfig
 from preprocess.index_log import Status, SourceType
+from preprocess.index_log.chunk_diff import (
+    compute_chunk_diff,
+    compute_chunk_hash,
+    parse_chunk_hashes,
+)
 from preprocess.index_log.index_log_helper import IndexLogHelper
 from preprocess.index_log.repositories import IndexLogRepository
 from preprocess.loader.loader_factories import DocumentLoaderFactory
 from preprocess.store.graph_store_helper import GraphStoreHelper
+from preprocess.store.hybrid_indexer import BGEM3HybridEncoder, HybridVectorIndexer
 from preprocess.store.vector_store_helper import VectorStoreHelper
 from utils.id_util import get_id
 from utils.lock.distributed_lock_helper import DistributedLockHelper
@@ -39,6 +45,15 @@ class DocEmbeddingJob:
         self.embeddings = self.config.get_model("embedding")
         self.vector_store = self.config.get_vector_store()
         self.vector_store_helper = VectorStoreHelper(self.vector_store, self.embeddings)
+        hybrid_enabled = bool(
+            self.config.get_embedding_config("hybrid_indexing.enabled", False)
+        )
+        hybrid_encoder = BGEM3HybridEncoder() if hybrid_enabled else None
+        self.hybrid_indexer = HybridVectorIndexer(
+            self.vector_store,
+            hybrid_encoder=hybrid_encoder,
+            hybrid_enabled=hybrid_enabled,
+        )
 
         self.graph_store_enabled = self.config.get_embedding_config("graph_store.enabled", False)
 
@@ -311,13 +326,20 @@ class DocEmbeddingJob:
 
     def add_documents_in_batches(self, documents: List[Document], batch_size: int = 10):
         """Add documents to vector store in batches to prevent memory issues"""
+        if not documents:
+            self.logger.info("No new or modified chunks to index")
+            return
         try:
             total_batches = (len(documents) - 1) // batch_size + 1
+            indexer = getattr(self, "hybrid_indexer", None)
             for i in range(0, len(documents), batch_size):
                 batch = documents[i:i + batch_size]
                 current_batch = i // batch_size + 1
                 self.logger.info(f"Adding batch {current_batch} of {total_batches} to vector store")
-                self.vector_store.add_documents(batch)
+                if indexer is not None:
+                    indexer.index_chunks(batch)
+                else:
+                    self.vector_store.add_documents(batch)
             self.logger.info(f"Successfully added all {len(documents)} documents in {total_batches} batches")
         except Exception as e:
             self.logger.error(f"Error adding documents in batches: {str(e)}, stack: {traceback.format_exc()}")
@@ -353,32 +375,49 @@ class DocEmbeddingJob:
                 archive_file = str(Path(archive_path) / source_file.name).replace('\\', '/')
 
             # Add metadata, and filter out the empty page_content
-            documents = [doc for doc in documents if doc.page_content]
-            for doc in documents:
+            parent_docs = [doc for doc in documents if doc.page_content]
+            all_child_docs: List[Document] = []
+            for doc in parent_docs:
+                parent_chunk_id = get_id()
                 doc.metadata.update({
                     "source": archive_file if archive_file is not None else log.source,
                     "source_type": log.source_type,
                     "log_index_id": log.id,
+                    "doc_id": log.id,
                     "checksum": log.checksum,
-                    "trunk_id": get_id(),
-                    "chunk_type": "parent"
+                    "trunk_id": parent_chunk_id,
+                    "chunk_id": parent_chunk_id,
+                    "chunk_type": "parent",
+                    "heading_path": doc.metadata.get("heading_path", ""),
+                    "page_no": doc.metadata.get("page_no", doc.metadata.get("page")),
+                    "content_hash": doc.metadata.get("content_hash") or compute_chunk_hash(doc.page_content),
+                    "status": "INDEXED",
                 })
 
-            # split documents into chunks and setup parent-child relationship, document snnipets does not require such child trunks
-            for doc in documents:
+                # Split parent into child chunks without mutating parent_docs
                 child_docs = splitter.split_documents([doc])
                 for child_doc in child_docs:
-                    # copy metadata from parent to child
+                    child_chunk_id = get_id()
                     child_doc.metadata.update(doc.metadata)
-                    child_doc.metadata['parent_id'] = doc.metadata['trunk_id']
-                    child_doc.metadata['trunk_id'] = get_id()
+                    child_doc.metadata['parent_id'] = parent_chunk_id
+                    child_doc.metadata['parent_chunk_id'] = parent_chunk_id
+                    child_doc.metadata['trunk_id'] = child_chunk_id
+                    child_doc.metadata['chunk_id'] = child_chunk_id
                     child_doc.metadata['chunk_type'] = 'child'
+                    child_doc.metadata['content_hash'] = compute_chunk_hash(child_doc.page_content)
+                all_child_docs.extend(child_docs)
 
-                # add child docs to documents
-                documents.extend(child_docs)
+            documents = parent_docs + all_child_docs
 
-            # Save to vector store in batches
-            self.add_documents_in_batches(documents)
+            # Chunk-level diff so unchanged chunks are not re-embedded
+            prev_hashes = parse_chunk_hashes(getattr(log, "chunk_hashes", None))
+            diff = compute_chunk_diff(prev_hashes, documents)
+            if diff.to_delete_ids and hasattr(self.vector_store_helper, "remove_chunks_by_ids"):
+                self.vector_store_helper.remove_chunks_by_ids(diff.to_delete_ids)
+
+            # Save only new/modified chunks to vector store in batches
+            self.add_documents_in_batches(diff.to_add)
+            log.chunk_hashes = json.dumps(diff.new_hashes)
 
             # Save to graph store if enabled and available
             if self.graph_store_enabled:

@@ -17,7 +17,6 @@ with patch('utils.logger_init.logger', mock_logger), \
 
     from config.database.database_manager import DatabaseManager
     from preprocess.index_log import Base as IndexLogBase
-    from conversation import Base as ConversationBase
 
 SAMPLE_CONFIG = """
 app:
@@ -61,7 +60,6 @@ def db_manager():
     
     # Create all tables
     IndexLogBase.metadata.create_all(manager.engine)
-    ConversationBase.metadata.create_all(manager.engine)
 
     return manager 
 

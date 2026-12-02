@@ -1,0 +1,9 @@
+schema: agentic-repo-change
+created: 2026-12-02
+requirement: "Upgrade document ingestion to Docling TableFormer v2, parent-child chunking, BGE-M3 dense+sparse hybrid indexing, and chunk-level index_logs diff"
+grillMode: "none"
+changeType: "chore"
+workflowMode: "spec-first"
+governanceMode: "supervised"
+level: "L2"
+levelReason: "Touches Graphify AST architectural hub: preprocess/loader/base_loader.py (34 inbound refs)"
