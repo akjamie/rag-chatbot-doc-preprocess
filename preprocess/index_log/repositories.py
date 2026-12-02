@@ -1,7 +1,7 @@
 from datetime import datetime, UTC, timedelta
 from typing import Optional, List, Tuple
 
-from sqlalchemy import and_, or_, func
+from sqlalchemy import and_, or_, func, inspect, text
 from sqlalchemy.sql import select
 from sqlalchemy.exc import SQLAlchemyError, DatabaseError
 
@@ -10,9 +10,30 @@ from preprocess.index_log import IndexLog, Status
 from utils.id_util import get_id
 
 
+def ensure_index_logs_schema(engine) -> None:
+    """Idempotently add chunk_hashes column to existing index_logs tables."""
+    if engine is None:
+        return
+    inspector = inspect(engine)
+    if not inspector.has_table("index_logs"):
+        return
+    cols = {col["name"] for col in inspector.get_columns("index_logs")}
+    if "chunk_hashes" in cols:
+        return
+    dialect = getattr(engine.dialect, "name", "")
+    ddl = (
+        "ALTER TABLE index_logs ADD COLUMN IF NOT EXISTS chunk_hashes TEXT"
+        if dialect == "postgresql"
+        else "ALTER TABLE index_logs ADD COLUMN chunk_hashes TEXT"
+    )
+    with engine.begin() as conn:
+        conn.execute(text(ddl))
+
+
 class IndexLogRepository(BaseRepository[IndexLog]):
     def __init__(self, db_manager):
         super().__init__(db_manager, IndexLog)
+        ensure_index_logs_schema(getattr(db_manager, "engine", None))
 
     def _get_model_class(self) -> type:
         return IndexLog

@@ -25,6 +25,11 @@ def test_docling_loader_extracts_layout_metadata_and_fallback(tmp_path):
 
     heading_item = SimpleNamespace(
         label="section_header",
+        text="# Chapter 1",
+        prov=[SimpleNamespace(page_no=1, bbox={"l": 10, "t": 10, "r": 200, "b": 30})],
+    )
+    sub_heading_item = SimpleNamespace(
+        label="section_header",
         text="## Architecture Overview",
         prov=[SimpleNamespace(page_no=2, bbox={"l": 10, "t": 20, "r": 200, "b": 40})],
     )
@@ -34,7 +39,7 @@ def test_docling_loader_extracts_layout_metadata_and_fallback(tmp_path):
         prov=[SimpleNamespace(page_no=2, bbox={"l": 10, "t": 50, "r": 300, "b": 150})],
     )
     fake_dl_doc = SimpleNamespace(
-        iterate_items=lambda: [(heading_item, 1), (table_item, 1)]
+        iterate_items=lambda: [(heading_item, 1), (sub_heading_item, 2), (table_item, 2)]
     )
     fake_converter = SimpleNamespace(
         convert=lambda _path: SimpleNamespace(document=fake_dl_doc)
@@ -43,12 +48,12 @@ def test_docling_loader_extracts_layout_metadata_and_fallback(tmp_path):
     loader = DoclingBaseLoader("sample.pdf", converter_factory=lambda: fake_converter)
     docs = loader.load()
 
-    assert len(docs) == 2
-    assert docs[1].metadata["parser"] == "docling"
-    assert docs[1].metadata["heading_path"] == "Architecture Overview"
-    assert docs[1].metadata["page_no"] == 2
-    assert docs[1].metadata["bbox"] == {"l": 10, "t": 50, "r": 300, "b": 150}
-    assert docs[1].metadata["content_hash"]
+    assert len(docs) == 3
+    assert docs[2].metadata["parser"] == "docling"
+    assert docs[2].metadata["heading_path"] == "Chapter 1 > Architecture Overview"
+    assert docs[2].metadata["page_no"] == 2
+    assert docs[2].metadata["bbox"] == {"l": 10, "t": 50, "r": 300, "b": 150}
+    assert docs[2].metadata["content_hash"]
 
     # Verify fallback when docling is unavailable
     with patch("preprocess.loader.pdf_loader.is_docling_available", return_value=False):
@@ -129,6 +134,7 @@ def test_bgem3_hybrid_encoder_and_qdrant_upsert():
 
     fake_qdrant_store = MagicMock()
     fake_qdrant_store.client = MagicMock()
+    fake_qdrant_store.client.collection_exists.return_value = False
     fake_qdrant_store.collection_name = "rag_docs"
 
     indexer = HybridVectorIndexer(
@@ -139,6 +145,8 @@ def test_bgem3_hybrid_encoder_and_qdrant_upsert():
     )
 
     assert count == 1
+    fake_qdrant_store.client.create_collection.assert_called_once()
+    assert fake_qdrant_store.client.create_payload_index.call_count == 4
     fake_qdrant_store.client.upsert.assert_called_once()
     upsert_kwargs = fake_qdrant_store.client.upsert.call_args.kwargs
     assert upsert_kwargs["collection_name"] == "rag_docs"
@@ -165,3 +173,45 @@ def test_compute_chunk_diff_incremental():
     assert [c.page_content for c in diff.to_add] == ["brand new chunk four"]
     assert diff.to_delete_ids == ["c-3"]
     assert set(diff.new_hashes.keys()) == {"c-1", "c-2", "c-4"}
+
+
+def test_chunk_diff_preserves_duplicate_content_chunks_and_schema_migration():
+    """Verify duplicate-content chunks match 1-to-1 and legacy index_logs gets chunk_hashes column."""
+    import pytest
+    from sqlalchemy import create_engine, inspect, text
+    from preprocess.index_log.repositories import ensure_index_logs_schema
+    from preprocess.store.hybrid_indexer import ensure_hybrid_collection
+
+    dup_hash = compute_chunk_hash("repeated header")
+    prev = {"c-a": dup_hash, "c-b": dup_hash}
+    new_chunks = [
+        Document(page_content="repeated header", metadata={}),
+        Document(page_content="repeated header", metadata={}),
+    ]
+    diff = compute_chunk_diff(prev, new_chunks)
+    assert diff.unchanged_ids == ["c-a", "c-b"]
+    assert diff.to_add == []
+    assert diff.to_delete_ids == []
+
+    # Verify idempotent column migration on legacy index_logs table
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE index_logs (id VARCHAR(255) PRIMARY KEY, source VARCHAR(1024), "
+                "source_type VARCHAR(128), checksum VARCHAR(255), status VARCHAR(128))"
+            )
+        )
+    ensure_index_logs_schema(engine)
+    cols = {col["name"] for col in inspect(engine).get_columns("index_logs")}
+    assert "chunk_hashes" in cols
+    ensure_index_logs_schema(engine)  # idempotent second call
+
+    # Verify incompatible unnamed Qdrant collection fails loudly
+    bad_client = MagicMock()
+    bad_client.collection_exists.return_value = True
+    bad_client.get_collection.return_value = SimpleNamespace(
+        config=SimpleNamespace(params=SimpleNamespace(vectors=SimpleNamespace(size=1024)))
+    )
+    with pytest.raises(ValueError, match="unnamed or incompatible vectors"):
+        ensure_hybrid_collection(bad_client, "rag_docs")

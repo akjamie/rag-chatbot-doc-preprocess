@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Deque, Dict, List, Optional
 
 from langchain_core.documents import Document
 
@@ -47,9 +48,10 @@ def compute_chunk_diff(
     prior chunk_id and are skipped from re-embedding. Removed hashes are marked
     for deletion from the vector store.
     """
-    hash_to_prev_id: Dict[str, str] = {
-        content_hash: chunk_id for chunk_id, content_hash in previous_hashes.items()
-    }
+    hash_to_prev_ids: Dict[str, Deque[str]] = defaultdict(deque)
+    for chunk_id, content_hash in previous_hashes.items():
+        hash_to_prev_ids[content_hash].append(chunk_id)
+
     matched_prev_ids: set[str] = set()
     to_add: List[Document] = []
     unchanged_ids: List[str] = []
@@ -61,8 +63,9 @@ def compute_chunk_diff(
         )
         chunk.metadata["content_hash"] = content_hash
 
-        prev_id = hash_to_prev_id.get(content_hash)
-        if prev_id and prev_id not in matched_prev_ids:
+        candidate_queue = hash_to_prev_ids.get(content_hash)
+        prev_id = candidate_queue.popleft() if candidate_queue else None
+        if prev_id:
             matched_prev_ids.add(prev_id)
             chunk.metadata["chunk_id"] = prev_id
             chunk.metadata["trunk_id"] = prev_id

@@ -23,11 +23,11 @@ def is_docling_available() -> bool:
 def _extract_docling_items(dl_doc: Any, file_path: str) -> List[Document]:
     """Convert a DoclingDocument into LangChain Documents with layout metadata."""
     docs: List[Document] = []
-    heading_stack: List[str] = []
+    heading_stack: List[tuple[int, str]] = []
 
     iterate_items = getattr(dl_doc, "iterate_items", None)
     if callable(iterate_items):
-        for item, _level in dl_doc.iterate_items():
+        for item, level in dl_doc.iterate_items():
             label = str(getattr(item, "label", "") or "").lower()
             text = ""
             if hasattr(item, "export_to_markdown"):
@@ -41,7 +41,11 @@ def _extract_docling_items(dl_doc: Any, file_path: str) -> List[Document]:
                 continue
 
             if any(tag in label for tag in ("heading", "header", "title")):
-                heading_stack = [text.strip("# ").strip()]
+                lvl = int(level) if isinstance(level, int) else 1
+                title = text.strip("# ").strip()
+                while heading_stack and heading_stack[-1][0] >= lvl:
+                    heading_stack.pop()
+                heading_stack.append((lvl, title))
 
             prov_list = getattr(item, "prov", None) or []
             page_no: Optional[int] = None
@@ -65,7 +69,7 @@ def _extract_docling_items(dl_doc: Any, file_path: str) -> List[Document]:
                     metadata={
                         "source": file_path,
                         "parser": "docling",
-                        "heading_path": " > ".join(heading_stack),
+                        "heading_path": " > ".join(h for _, h in heading_stack),
                         "page_no": page_no,
                         "bbox": bbox,
                         "content_hash": content_hash,
