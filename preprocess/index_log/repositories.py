@@ -10,24 +10,43 @@ from preprocess.index_log import IndexLog, Status
 from utils.id_util import get_id
 
 
+_INDEX_LOG_EXTRA_COLUMNS = {
+    "chunk_hashes": "TEXT",
+    "owner": "VARCHAR(128)",
+    "sensitivity": "VARCHAR(64)",
+    "tier": "INTEGER",
+    "certified_by": "VARCHAR(128)",
+    "certified_date": "TIMESTAMP",
+    "certification_expiry": "TIMESTAMP",
+    "supersedes": "VARCHAR(255)",
+    "acl_groups": "TEXT",
+}
+
+
 def ensure_index_logs_schema(engine) -> None:
-    """Idempotently add chunk_hashes column to existing index_logs tables."""
+    """Idempotently add chunk_hashes and governance columns to existing index_logs tables."""
     if engine is None:
         return
     inspector = inspect(engine)
     if not inspector.has_table("index_logs"):
         return
     cols = {col["name"] for col in inspector.get_columns("index_logs")}
-    if "chunk_hashes" in cols:
-        return
     dialect = getattr(engine.dialect, "name", "")
-    ddl = (
-        "ALTER TABLE index_logs ADD COLUMN IF NOT EXISTS chunk_hashes TEXT"
-        if dialect == "postgresql"
-        else "ALTER TABLE index_logs ADD COLUMN chunk_hashes TEXT"
-    )
+    missing = [
+        (col_name, col_type)
+        for col_name, col_type in _INDEX_LOG_EXTRA_COLUMNS.items()
+        if col_name not in cols
+    ]
+    if not missing:
+        return
     with engine.begin() as conn:
-        conn.execute(text(ddl))
+        for col_name, col_type in missing:
+            ddl = (
+                f"ALTER TABLE index_logs ADD COLUMN IF NOT EXISTS {col_name} {col_type}"
+                if dialect == "postgresql"
+                else f"ALTER TABLE index_logs ADD COLUMN {col_name} {col_type}"
+            )
+            conn.execute(text(ddl))
 
 
 class IndexLogRepository(BaseRepository[IndexLog]):

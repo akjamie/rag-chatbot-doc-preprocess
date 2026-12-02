@@ -27,6 +27,10 @@ class Status(str, PyEnum):
     IN_PROGRESS = 'IN_PROGRESS'
     FAILED = 'FAILED'
     COMPLETED = 'COMPLETED'
+    INDEXED = 'INDEXED'
+    QUARANTINED = 'QUARANTINED'
+    ARCHIVED = 'ARCHIVED'
+    SUPERSEDED = 'SUPERSEDED'
 
 
 class IndexLog(Base):
@@ -44,6 +48,14 @@ class IndexLog(Base):
     error_message = Column(Text)
     retry_count = Column(Integer, nullable=False, default=0)
     chunk_hashes = Column(Text, nullable=True)
+    owner = Column(String(128), nullable=True)
+    sensitivity = Column(String(64), nullable=True)
+    tier = Column(Integer, nullable=True)
+    certified_by = Column(String(128), nullable=True)
+    certified_date = Column(DateTime, nullable=True)
+    certification_expiry = Column(DateTime, nullable=True)
+    supersedes = Column(String(255), nullable=True)
+    acl_groups = Column(Text, nullable=True)
 
     __table_args__ = (
         UniqueConstraint('source', 'source_type', name='uix_source_source_type'),

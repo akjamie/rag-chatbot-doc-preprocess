@@ -1,0 +1,86 @@
+# ASdlc Latest Risk Assessment Snapshot
+# Generated at: 2026-12-02T13:35:33.290Z
+# Change: kb-governance-certification-gates-qualit (seq: 3)
+
+schema_version: 1
+change_id: kb-governance-certification-gates-qualit
+seq: 3
+prev_hash: 21e71736c7ba47511b194450d9dacb84e628d281eaa53bd4819d5dbeb3e6b631
+timestamp: 2026-12-02T13:35:33.290Z
+actor:
+  type: system
+  id: asdlc
+stage: impl
+role: primary
+compared_to: null
+status: ready
+verdict: escalated
+defaulted_cause: null
+change_type: chore
+source:
+  base_sha: main
+  head_sha: HEAD
+  harness_rules_version: 2026.10.0
+  engine_version: 1.9.0
+  task_ref: null
+  models: []
+risk:
+  level: L3
+  confidence: high
+vectors:
+  v1_intent:
+    level: L1
+    confidence: high
+    evaluator_mode: heuristic_seed
+    evidence: []
+    unresolved: []
+    mandatory_human_review: false
+    no_signal: false
+  v2_security:
+    level: L3
+    confidence: high
+    evidence:
+      - id: V2_HARD_GOV_PLANE
+        kind: rule_hit
+        rule_id: HARD_GOV_PLANE
+        signal: hard
+        summary: Modifies core Agent governance constitution or agent instructions
+          (.agents/skills/asdlc-apply/SKILL.md,
+          .agents/skills/asdlc-approve/SKILL.md,
+          .agents/skills/asdlc-archive/SKILL.md)
+        source: .agents/skills/asdlc-apply/SKILL.md
+    unresolved: []
+    mandatory_human_review: true
+    no_signal: false
+  v3_topology:
+    level: L2
+    confidence: high
+    evidence:
+      - id: V3_GRAPHIFY_GOD_NODE
+        kind: topology_centrality
+        signal: hard
+        summary: "Touches Graphify AST architectural hub:
+          preprocess/index_log/__init__.py (43 inbound refs),
+          preprocess/index_log/repositories.py (26 inbound refs)"
+        source: preprocess/index_log/__init__.py
+    unresolved: []
+    mandatory_human_review: false
+    no_signal: false
+governance:
+  workflow_mode: spec-first
+  spec_approval: human
+  implementation_review: ai+human
+  auto_approval: disabled
+  mode: supervised
+reason_codes:
+  - ESCALATED_IN_IMPL
+  - HARD_RULE_HIT
+  - SECURITY_BOUNDARY_POSSIBLE
+observations: []
+transition:
+  from_level: L1
+  to_level: L3
+  direction: up
+  triggers:
+    - Level escalated from L1 to L3
+hash: 5fe5b673947a9bcb473f09952b73749940f4e03f729f95072b8432ef73226c32

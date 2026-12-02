@@ -11,6 +11,10 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from langchain_core.documents import Document
 
 from config.common_settings import CommonConfig
+from preprocess.governance.kb_governance import (
+    compute_freshness_expiry,
+    evaluate_quality_gate,
+)
 from preprocess.index_log import Status, SourceType
 from preprocess.index_log.chunk_diff import (
     compute_chunk_diff,
@@ -376,6 +380,26 @@ class DocEmbeddingJob:
 
             # Add metadata, and filter out the empty page_content
             parent_docs = [doc for doc in documents if doc.page_content]
+            acl_raw = getattr(log, "acl_groups", None)
+            acl_groups = json.loads(acl_raw) if isinstance(acl_raw, str) and acl_raw.startswith("[") else (acl_raw or [])
+            gov_meta = {
+                "owner": getattr(log, "owner", None),
+                "sensitivity": getattr(log, "sensitivity", None) or "internal",
+                "tier": getattr(log, "tier", None) if getattr(log, "tier", None) is not None else 3,
+                "acl_groups": acl_groups,
+                "supersedes": getattr(log, "supersedes", None),
+            }
+            if getattr(log, "certification_expiry", None) is None and getattr(log, "certified_date", None) is not None:
+                log.certification_expiry = compute_freshness_expiry(gov_meta["tier"], log.certified_date)
+
+            gate_result = evaluate_quality_gate(parent_docs, gov_meta)
+            if not gate_result.passed:
+                log.status = Status.QUARANTINED
+                log.error_message = "; ".join(gate_result.reasons)
+                self.index_log_helper.save(log)
+                self.logger.warning(f"Document quarantined ({log.source}): {log.error_message}")
+                return
+
             all_child_docs: List[Document] = []
             for doc in parent_docs:
                 parent_chunk_id = get_id()
@@ -391,6 +415,10 @@ class DocEmbeddingJob:
                     "heading_path": doc.metadata.get("heading_path", ""),
                     "page_no": doc.metadata.get("page_no", doc.metadata.get("page")),
                     "content_hash": doc.metadata.get("content_hash") or compute_chunk_hash(doc.page_content),
+                    "owner": gov_meta["owner"],
+                    "sensitivity": gov_meta["sensitivity"],
+                    "tier": gov_meta["tier"],
+                    "acl_groups": gov_meta["acl_groups"],
                     "status": "INDEXED",
                 })
 
