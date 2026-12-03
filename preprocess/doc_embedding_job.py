@@ -11,6 +11,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from langchain_core.documents import Document
 
 from config.common_settings import CommonConfig
+from preprocess.enrichment.contextual_enricher import ContextualChunkEnricher
 from preprocess.governance.kb_governance import (
     compute_freshness_expiry,
     evaluate_quality_gate,
@@ -450,6 +451,35 @@ class DocEmbeddingJob:
                 all_child_docs.extend(child_docs)
 
             documents = parent_docs + all_child_docs
+
+            ctx_enabled = bool(
+                self.config.get_embedding_config("contextual_retrieval.enabled", False)
+            )
+            qgen_enabled = bool(
+                self.config.get_embedding_config("question_gen.enabled", False)
+            )
+            if ctx_enabled or qgen_enabled:
+                enricher = getattr(self, "chunk_enricher", None)
+                if enricher is None:
+                    enrichment_llm = None
+                    if hasattr(self.config, "get_model"):
+                        for model_key in ("chatllm", "llm"):
+                            try:
+                                enrichment_llm = self.config.get_model(model_key)
+                                if enrichment_llm is not None:
+                                    break
+                            except Exception as exc:
+                                self.logger.debug(f"Enrichment LLM '{model_key}' unavailable: {exc}")
+                    enricher = ContextualChunkEnricher(
+                        llm=enrichment_llm,
+                        contextual_enabled=ctx_enabled,
+                        question_gen_enabled=qgen_enabled,
+                    )
+                enricher.enrich_chunks(documents)
+                # Keep diff hash anchored on raw_content so non-deterministic LLM text does not churn unchanged chunks
+                for chunk in documents:
+                    raw_text = chunk.metadata.get("raw_content", chunk.page_content)
+                    chunk.metadata["content_hash"] = compute_chunk_hash(raw_text)
 
             # Chunk-level diff so unchanged chunks are not re-embedded
             prev_hashes = parse_chunk_hashes(getattr(log, "chunk_hashes", None))
