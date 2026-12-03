@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import concurrent.futures
+import re
 from typing import Any, List, Optional
 
 from langchain_core.documents import Document
 
 from utils.logging_util import logger
 
-_RESTRICTED_SENSITIVITIES = {"restricted", "confidential"}
+_LLM_SAFE_SENSITIVITIES = {"public", "internal"}
+_BULLET_PREFIX_RE = re.compile(r"^\s*(?:[-*]|\d+[.)])\s*")
+_ENRICHMENT_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=2)
 
 
 class ContextualChunkEnricher:
@@ -35,9 +38,8 @@ class ContextualChunkEnricher:
         attempts = max(1, int(self.max_retries) + 1)
         for _ in range(attempts):
             try:
-                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-                    fut = pool.submit(self.llm.invoke, prompt)
-                    resp = fut.result(timeout=self.timeout_s)
+                fut = _ENRICHMENT_EXECUTOR.submit(self.llm.invoke, prompt)
+                resp = fut.result(timeout=self.timeout_s)
                 content = getattr(resp, "content", resp)
                 text = str(content or "").strip()
                 if text:
@@ -62,7 +64,10 @@ class ContextualChunkEnricher:
         source = meta.get("source") or "this document"
         if heading:
             return [f"What does {heading} in {source} explain?"]
-        first_line = (chunk.page_content or "").strip().splitlines()[0][:80]
+        lines = (chunk.page_content or "").strip().splitlines()
+        if not lines:
+            return []
+        first_line = lines[0][:80]
         return [f"What is covered by '{first_line}'?"]
 
     def _build_prefix(self, chunk: Document, allow_llm: bool) -> str:
@@ -88,10 +93,11 @@ class ContextualChunkEnricher:
             llm_text = self._invoke_llm_with_fallback(prompt)
             if llm_text:
                 qs = [
-                    line.lstrip("-*0123456789. ").strip()
+                    _BULLET_PREFIX_RE.sub("", line).strip()
                     for line in llm_text.splitlines()
                     if line.strip()
-                ][:3]
+                ]
+                qs = [q for q in qs if q][:3]
                 if qs:
                     return qs
         return self._deterministic_questions(chunk)
@@ -110,8 +116,9 @@ class ContextualChunkEnricher:
             original_text = chunk.page_content
             meta["raw_content"] = original_text
 
+            # Fail-closed privacy gate: only explicitly safe sensitivities may call external LLM
             sensitivity = str(meta.get("sensitivity") or "").lower()
-            allow_llm = sensitivity not in _RESTRICTED_SENSITIVITIES
+            allow_llm = sensitivity in _LLM_SAFE_SENSITIVITIES
 
             sections: List[str] = []
             if self.contextual_enabled:
@@ -124,8 +131,9 @@ class ContextualChunkEnricher:
             if self.question_gen_enabled:
                 questions = self._build_questions(chunk, allow_llm=allow_llm)
                 meta["generated_questions"] = questions
-                q_block = "\n".join(f"- {q}" for q in questions)
-                sections.append(f"Questions:\n{q_block}")
+                if questions:
+                    q_block = "\n".join(f"- {q}" for q in questions)
+                    sections.append(f"Questions:\n{q_block}")
 
             chunk.page_content = "\n\n".join(sections)
 

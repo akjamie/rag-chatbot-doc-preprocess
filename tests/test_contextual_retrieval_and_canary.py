@@ -1,5 +1,6 @@
 """Tests for Phase 4: Contextual Retrieval prefix, Question Gen, DocEmbeddingJob integration, and ragctl canary."""
 
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -188,3 +189,135 @@ def test_doc_embedding_job_contextual_enrichment_gated():
     enabled_chunks = _run_job(True)
     assert enabled_chunks[0].metadata["raw_content"] == "Raw body text."
     assert "Questions:" in enabled_chunks[0].page_content
+
+
+def test_contextual_enricher_real_sleep_timeout_and_fail_closed_and_empty_chunk():
+    """R1-#4, R1-#6, Advisory #1: Real sleeping call times out promptly, empty chunk doesn't crash, missing/secret sensitivity bypasses LLM."""
+    slow_llm = MagicMock()
+
+    def _slow_invoke(_prompt):
+        time.sleep(0.4)
+        return SimpleNamespace(content="Too late")
+
+    slow_llm.invoke.side_effect = _slow_invoke
+    enricher = ContextualChunkEnricher(
+        llm=slow_llm,
+        contextual_enabled=True,
+        question_gen_enabled=True,
+        timeout_s=0.05,
+        max_retries=0,
+    )
+
+    chunk = Document(
+        page_content="Fast fallback test.",
+        metadata={"source": "doc.pdf", "heading_path": "Sec", "sensitivity": "internal"},
+    )
+    t0 = time.monotonic()
+    enricher.enrich_chunks([chunk])
+    elapsed = time.monotonic() - t0
+    assert elapsed < 0.25
+    assert chunk.metadata["contextual_prefix"] == "Document: doc.pdf | Section: Sec"
+    assert len(chunk.metadata["generated_questions"]) == 1
+
+    # Fail-closed sensitivity gate: missing sensitivity and "secret" bypass LLM
+    spy_llm = MagicMock()
+    spy_enricher = ContextualChunkEnricher(
+        llm=spy_llm,
+        contextual_enabled=True,
+        question_gen_enabled=True,
+    )
+    missing_sens = Document(page_content="No sensitivity label.", metadata={"source": "a.pdf"})
+    secret_sens = Document(page_content="Secret label.", metadata={"source": "b.pdf", "sensitivity": "secret"})
+    empty_chunk = Document(page_content="   \n  ", metadata={"source": "c.pdf", "sensitivity": "restricted"})
+    spy_enricher.enrich_chunks([missing_sens, secret_sens, empty_chunk])
+    assert spy_llm.invoke.call_count == 0
+    assert empty_chunk.metadata["generated_questions"] == []
+
+
+def test_doc_embedding_job_wires_llm_and_keeps_raw_content_diff_hash_stable():
+    """R1-#1 & R1-#5: DocEmbeddingJob wires config.get_model('chatllm') and computes content_hash from raw_content."""
+    def _run_with_llm(llm_prefix: str):
+        job = DocEmbeddingJob.__new__(DocEmbeddingJob)
+        job.logger = MagicMock()
+        job.graph_store_enabled = False
+        job.graph_store_helper = None
+        job.index_log_helper = MagicMock()
+        job.vector_store_helper = MagicMock()
+        job.hybrid_indexer = MagicMock()
+        job.config = MagicMock()
+
+        fake_llm = MagicMock()
+        fake_llm.invoke.side_effect = lambda prompt: (
+            SimpleNamespace(content="1. What is this?")
+            if "question" in str(prompt).lower()
+            else SimpleNamespace(content=llm_prefix)
+        )
+        job.config.get_model.side_effect = lambda name: fake_llm if name == "chatllm" else None
+        job.config.get_embedding_config.side_effect = lambda key=None, default=None: (
+            {"archive_path": "data/archive"}
+            if key is None
+            else {"contextual_retrieval.enabled": True, "question_gen.enabled": True}.get(key, default)
+        )
+
+        mock_loader = MagicMock()
+        mock_loader.load.return_value = [
+            Document(page_content="Stable raw body.", metadata={"heading_path": "Sec 1"})
+        ]
+        mock_splitter = RecursiveCharacterTextSplitter(chunk_size=100, chunk_overlap=0)
+        log = SimpleNamespace(
+            id="doc-llm-1",
+            source="data/input/llm.pdf",
+            source_type=SourceType.PDF.value,
+            checksum="sum-llm",
+            tier=3,
+            owner="alice",
+            sensitivity="internal",
+            status=Status.PENDING,
+            error_message=None,
+            chunk_hashes=None,
+        )
+        with (
+            patch("preprocess.doc_embedding_job.DocumentLoaderFactory.get_loader", return_value=mock_loader),
+            patch("preprocess.doc_embedding_job.DocumentLoaderFactory.get_spliter", return_value=mock_splitter),
+            patch("preprocess.doc_embedding_job.os.makedirs"),
+        ):
+            job._process_document(log)
+        return fake_llm, job.hybrid_indexer.index_chunks.call_args.args[0][0]
+
+    llm1, chunk1 = _run_with_llm("Prefix Alpha")
+    llm2, chunk2 = _run_with_llm("Prefix Beta")
+    assert llm1.invoke.call_count >= 2
+    assert llm2.invoke.call_count >= 2
+    assert chunk1.page_content != chunk2.page_content
+    assert chunk1.metadata["content_hash"] == chunk2.metadata["content_hash"]
+
+
+def test_shadow_manager_resolve_dense_size_and_rollback_guards():
+    """R1-#3 & R1-#7: _resolve_dense_size reads embedding model dimension and rollback enforces symmetric guards."""
+    client = MagicMock()
+    cfg = MagicMock()
+    cfg.get_embedding_config.return_value = None
+    cfg.get_model.side_effect = lambda name: SimpleNamespace(dimension=1536) if name == "embedding" else None
+
+    client.collection_exists.side_effect = lambda name: name in ("rag_docs_empty", "rag_docs_wrong_dim", "rag_docs_v1")
+    client.get_collection.side_effect = lambda name: {
+        "rag_docs_empty": SimpleNamespace(points_count=0, config=SimpleNamespace(params=SimpleNamespace(vectors={"dense": SimpleNamespace(size=1536)}))),
+        "rag_docs_wrong_dim": SimpleNamespace(points_count=5, config=SimpleNamespace(params=SimpleNamespace(vectors={"dense": SimpleNamespace(size=768)}))),
+        "rag_docs_v1": SimpleNamespace(points_count=5, config=SimpleNamespace(params=SimpleNamespace(vectors={"dense": SimpleNamespace(size=1536)}))),
+    }[name]
+    client.get_aliases.return_value = SimpleNamespace(
+        aliases=[SimpleNamespace(alias_name="rag_docs", collection_name="rag_docs_v1")]
+    )
+
+    mgr = ShadowCollectionManager(client, alias_name="rag_docs", config=cfg)
+    assert mgr.create_shadow("rag_docs_v2") == 1536
+
+    with pytest.raises(ValueError, match="empty"):
+        mgr.rollback("rag_docs_empty")
+    with pytest.raises(ValueError, match="dimension mismatch"):
+        mgr.rollback("rag_docs_wrong_dim")
+
+    client.get_aliases.return_value = SimpleNamespace(aliases=[])
+    client.collection_exists.side_effect = lambda name: name in ("rag_docs", "rag_docs_v1")
+    with pytest.raises(ValueError, match="concrete collection"):
+        mgr.rollback("rag_docs_v1")

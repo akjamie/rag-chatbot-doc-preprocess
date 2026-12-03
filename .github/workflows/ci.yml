@@ -24,4 +24,4 @@ jobs:
       - name: Run dependency, preprocessing, and smoke tests
         env:
           PYTHONPATH: "."
-        run: python -m pytest --noconftest tests/test_dependencies.py tests/test_document_preprocess.py tests/test_smoke.py
+        run: python -m pytest --noconftest tests/test_dependencies.py tests/test_document_preprocess.py tests/test_smoke.py tests/test_docling_hybrid_ingestion.py tests/test_kb_governance_gates.py tests/test_contextual_retrieval_and_canary.py
