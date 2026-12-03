@@ -1,0 +1,78 @@
+# ASdlc Latest Risk Assessment Snapshot
+# Generated at: 2026-12-03T14:26:30.553Z
+# Change: bge-m3-domain-finetuning (seq: 2)
+
+schema_version: 1
+change_id: bge-m3-domain-finetuning
+seq: 2
+prev_hash: d35fc363838e23a747fc08b2a995ba4f95337378a08e25026574af00aca2e380
+timestamp: 2026-12-03T14:26:30.553Z
+actor:
+  type: system
+  id: asdlc
+stage: spec
+role: primary
+compared_to: null
+status: ready
+verdict: ok
+defaulted_cause: null
+change_type: chore
+source:
+  base_sha: HEAD
+  head_sha: null
+  harness_rules_version: 2026.10.0
+  engine_version: 1.9.0
+  task_ref: null
+  models: []
+risk:
+  level: L2
+  confidence: high
+vectors:
+  v1_intent:
+    level: L0
+    confidence: high
+    evaluator_mode: heuristic_seed
+    evidence:
+      - id: V1_AI_TEST_EVALUATION
+        kind: scanner_result
+        signal: soft
+        summary: "Deterministic Heuristic Baseline: Change is strictly confined to test
+          suites, mocks, and test assertions."
+    unresolved: []
+    mandatory_human_review: false
+    no_signal: false
+  v2_security:
+    level: L1
+    confidence: high
+    evidence: []
+    unresolved: []
+    mandatory_human_review: false
+    no_signal: true
+  v3_topology:
+    level: L2
+    confidence: high
+    evidence:
+      - id: V3_GRAPHIFY_GOD_NODE
+        kind: topology_centrality
+        signal: hard
+        summary: "Touches Graphify AST architectural hub: config/common_settings.py (41
+          inbound refs)"
+        source: config/common_settings.py
+    unresolved: []
+    mandatory_human_review: false
+    no_signal: false
+governance:
+  workflow_mode: spec-first
+  spec_approval: human
+  implementation_review: ai+human
+  auto_approval: disabled
+  mode: supervised
+reason_codes:
+  - HARD_RULE_HIT
+observations: []
+transition:
+  from_level: L2
+  to_level: L2
+  direction: same
+  triggers: []
+hash: ad1a54d0f5f083882342a18dff999dca4924f63b4558e67389e4a32fe938f5ec
