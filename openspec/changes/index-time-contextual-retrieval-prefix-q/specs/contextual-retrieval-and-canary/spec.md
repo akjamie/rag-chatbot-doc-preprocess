@@ -19,7 +19,8 @@ Add index-time Contextual Retrieval prefixing, synthetic Question Gen enrichment
 - **THEN** external `llm` is bypassed for `restricted` chunks, runtime errors fall back to the deterministic prefix/heuristic without raising, and `raw_content` is preserved
 
 **Acceptance criteria**
-- [ ] AC1: `ContextualChunkEnricher` prepends contextual prefix, appends `Questions:` to `page_content`, populates `generated_questions`, preserves `raw_content`, is idempotent, bypasses external LLM for `restricted`/`confidential` chunks, and falls back deterministically on LLM failure (test: tests/test_contextual_retrieval_and_canary.py)
+- [ ] AC1: `ContextualChunkEnricher` prepends contextual prefix, appends `Questions:` to `page_content`, populates `generated_questions`, preserves `raw_content`, and is idempotent (test: tests/test_contextual_retrieval_and_canary.py)
+- [ ] AC2: `ContextualChunkEnricher` bypasses external LLM for `restricted`/`confidential` chunks and falls back deterministically on runtime LLM errors/timeouts (test: tests/test_contextual_retrieval_and_canary.py)
 
 ### Requirement: Zero-Downtime Shadow Collection Promotion and Rollback (`ragctl`)
 `ShadowCollectionManager` and `scripts/ragctl.py` SHALL create shadow collections using `CommonConfig` dense dimension, bootstrap or atomically swap Qdrant aliases, reject promotion of missing or empty shadow collections, refuse to overwrite concrete non-alias collections, and return non-zero CLI exit codes on error without logging credentials.
