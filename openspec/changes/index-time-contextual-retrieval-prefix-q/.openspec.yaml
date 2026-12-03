@@ -10,3 +10,5 @@ levelReason: "Touches Graphify AST architectural hub: preprocess/index_log/__ini
 targetBranch: "main"
 lastPrType: "spec"
 prUrl: "https://github.com/akjamie/rag-chatbot-doc-preprocess/pull/9"
+specSha: ece97f6adb2ff1431360536fe295d12e575f889c
+status: ready_for_impl

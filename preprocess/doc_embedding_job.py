@@ -11,6 +11,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from langchain_core.documents import Document
 
 from config.common_settings import CommonConfig
+from preprocess.enrichment.contextual_enricher import ContextualChunkEnricher
 from preprocess.governance.kb_governance import (
     compute_freshness_expiry,
     evaluate_quality_gate,
@@ -450,6 +451,21 @@ class DocEmbeddingJob:
                 all_child_docs.extend(child_docs)
 
             documents = parent_docs + all_child_docs
+
+            ctx_enabled = bool(
+                self.config.get_embedding_config("contextual_retrieval.enabled", False)
+            )
+            qgen_enabled = bool(
+                self.config.get_embedding_config("question_gen.enabled", False)
+            )
+            if ctx_enabled or qgen_enabled:
+                enricher = getattr(self, "chunk_enricher", None) or ContextualChunkEnricher(
+                    contextual_enabled=ctx_enabled,
+                    question_gen_enabled=qgen_enabled,
+                )
+                enricher.enrich_chunks(documents)
+                for chunk in documents:
+                    chunk.metadata["content_hash"] = compute_chunk_hash(chunk.page_content)
 
             # Chunk-level diff so unchanged chunks are not re-embedded
             prev_hashes = parse_chunk_hashes(getattr(log, "chunk_hashes", None))
