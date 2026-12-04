@@ -21,7 +21,7 @@ jobs:
           pip install -r requirements.txt
       - name: Verify dependency integrity
         run: pip check
-      - name: Run dependency, preprocessing, and smoke tests
+      - name: Run full test suite
         env:
           PYTHONPATH: "."
-        run: python -m pytest --noconftest tests/test_dependencies.py tests/test_document_preprocess.py tests/test_smoke.py tests/test_docling_hybrid_ingestion.py tests/test_kb_governance_gates.py tests/test_contextual_retrieval_and_canary.py
+        run: python -m pytest tests -v
