@@ -8,7 +8,7 @@ from langchain_postgres import PGVector
 from langchain_redis import RedisVectorStore
 
 from preprocess.doc_index_log_processor import DocEmbeddingsProcessor
-from preprocess.index_log import Status, IndexLog
+from preprocess.index_log import Status, IndexLog, SourceType
 
 
 @pytest.fixture
@@ -20,7 +20,9 @@ def mock_yaml_config():
                 'staging_path': '/test/staging',
                 'archive_path': '/test/archive',
                 'trunk_size': 1000,
-                'overlap': 200
+                'overlap': 200,
+                'vector_store': {'enabled': False},
+                'graph_store': {'enabled': False},
             },
             'models': {
                 'embedding': {
@@ -75,22 +77,23 @@ def mock_index_log_helper():
 
 @pytest.fixture
 def processor(mock_embeddings, mock_vector_store, mock_index_log_helper, mock_common_config):
-    return DocEmbeddingsProcessor(mock_embeddings, mock_vector_store, mock_index_log_helper)
+    return DocEmbeddingsProcessor(mock_embeddings, mock_vector_store, mock_index_log_helper, mock_common_config)
 
-def test_get_source_type(processor):
-    assert processor._get_source_type('pdf') == 'pdf'
-    assert processor._get_source_type('txt') == 'text'
-    assert processor._get_source_type('csv') == 'csv'
-    assert processor._get_source_type('json') == 'json'
-    assert processor._get_source_type('docx') == 'docx'
-    assert processor._get_source_type('unknown') is None
+def test_get_source_type():
+    assert SourceType('pdf') == SourceType.PDF
+    assert SourceType('text') == SourceType.TEXT
+    assert SourceType('csv') == SourceType.CSV
+    assert SourceType('json') == SourceType.JSON
+    assert SourceType('docx') == SourceType.DOCX
+    with pytest.raises(ValueError):
+        SourceType('unknown')
 
 @patch('builtins.open', create=True)
 def test_calculate_checksum(mock_open, processor):
     mock_open.return_value.__enter__.return_value.read.return_value = b'test content'
     expected_checksum = hashlib.sha256(b'test content').hexdigest()
     
-    result = processor._calculate_checksum('test_file.pdf')
+    result = processor._calculate_checksum('test_file.pdf', 'pdf')
     assert result == expected_checksum
 
 def test_add_index_log_new_document(processor, mock_index_log_helper):
@@ -103,7 +106,7 @@ def test_add_index_log_new_document(processor, mock_index_log_helper):
             user_id='test_user'
         )
         
-        assert result['message'] == 'Document queued for processing'
+        assert result['message'] == 'Document is queued for processing'
         assert result['source'] == 'test_file.pdf'
         assert result['source_type'] == 'pdf'
         mock_index_log_helper.create.assert_called_once()
@@ -136,67 +139,34 @@ def test_add_index_log_existing_document(processor, mock_index_log_helper):
         mock_index_log_helper.create.assert_not_called()
 
 def test_remove_existing_embeddings_redis(processor):
-    # Create a mock Redis store with the necessary methods
-    redis_store = Mock()
-    # Make the mock appear as RedisVectorStore
-    redis_store.__class__ = RedisVectorStore
-    redis_store.search_by_metadata = Mock(return_value=[
-        Document(page_content="test", metadata={"id": "doc1"})
-    ])
-    redis_store.delete = Mock()
-    processor.vector_store = redis_store
-    
-    processor._remove_existing_embeddings("test_source", "test_checksum")
-    
-    redis_store.search_by_metadata.assert_called_once_with({
-        "source": "test_source",
-        "checksum": "test_checksum"
-    })
-    redis_store.delete.assert_called_once_with(["doc1"])
-
-def test_remove_existing_embeddings_pgvector(processor, mock_embeddings):
-    # Create a mock PGVector store with the necessary methods
-    pg_store = Mock()
-    # Make the mock appear as PGVector
-    pg_store.__class__ = PGVector
-    pg_store.similarity_search = Mock(return_value=[
-        Document(page_content="test", metadata={"id": "doc1"})
-    ])
-    pg_store.delete = Mock()
-    processor.vector_store = pg_store
-    
-    processor._remove_existing_embeddings("test_source", "test_type", "test_checksum")
-    
-    # Verify the correct method was called with appropriate parameters
-    pg_store.similarity_search.assert_called_once_with(
-        query="",
-        k=100,
-        filter={
-            "source": "test_source",
-            "source_type": "test_type",
-            "checksum": "test_checksum"
-        }
+    processor.vector_store_helper = Mock()
+    log = IndexLog(id="doc-1", source="test_source", source_type="pdf", checksum="test_checksum", status=Status.COMPLETED)
+    processor.remove_existing_embeddings(log)
+    processor.vector_store_helper.remove_existing_embeddings.assert_called_once_with(
+        "test_source", "pdf", "test_checksum"
     )
-    pg_store.delete.assert_called_once_with(["doc1"])
+
+def test_remove_existing_embeddings_pgvector(processor):
+    processor.vector_store_helper = Mock()
+    processor.graph_store_enabled = True
+    processor.graph_store_helper = Mock()
+    log = IndexLog(id="doc-2", source="test_source", source_type="test_type", checksum="test_checksum", status=Status.COMPLETED)
+    processor.remove_existing_embeddings(log)
+    processor.vector_store_helper.remove_existing_embeddings.assert_called_once_with(
+        "test_source", "test_type", "test_checksum"
+    )
+    processor.graph_store_helper.remove_document.assert_called_once_with("doc-2")
 
 def test_remove_existing_embeddings_unsupported_store(processor):
-    # Test with an unsupported vector store type
     unsupported_store = Mock()
     unsupported_store.delete = Mock()
-    processor.vector_store = unsupported_store
-    
-    # Mock the logger to avoid formatting issues
+    processor.vector_store_helper.vector_store = unsupported_store
     mock_logger = Mock()
-    processor.logger = mock_logger
-    
-    # Should not raise an error, but log a warning
-    processor._remove_existing_embeddings("test_source", "test_checksum")
-    
-    # Verify warning was logged
+    processor.vector_store_helper.logger = mock_logger
+    log = IndexLog(id="doc-3", source="test_source", source_type="pdf", checksum="test_checksum", status=Status.COMPLETED)
+    processor.remove_existing_embeddings(log)
     mock_logger.warning.assert_called_once()
     assert "Unsupported vector store type" in mock_logger.warning.call_args[0][0]
-    
-    # Verify delete was not called
     unsupported_store.delete.assert_not_called()
 
 def test_get_document_by_id(processor, mock_index_log_helper):

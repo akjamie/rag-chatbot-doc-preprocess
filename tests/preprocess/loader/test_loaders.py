@@ -70,7 +70,7 @@ def docx_loader(mock_common_config):
 def test_loader_factory(mock_common_config):
     # Test factory creates correct loader types
     assert isinstance(DocumentLoaderFactory.get_loader('pdf'), PDFDocLoader)
-    assert isinstance(DocumentLoaderFactory.get_loader('txt'), TextDocLoader)
+    assert isinstance(DocumentLoaderFactory.get_loader('text'), TextDocLoader)
     assert isinstance(DocumentLoaderFactory.get_loader('csv'), CSVDocLoader)
     assert isinstance(DocumentLoaderFactory.get_loader('json'), JsonDocLoader)
     assert isinstance(DocumentLoaderFactory.get_loader('docx'), DocxDocLoader)
@@ -101,7 +101,7 @@ def test_loader_file_extension_support(loader_fixture, file_ext, request):
 ])
 def test_loader_get_splitter(loader_fixture, request):
     loader = request.getfixturevalue(loader_fixture)
-    splitter = loader.get_splitter("test_file")
+    splitter = loader.get_splitter()
     assert isinstance(splitter, RecursiveCharacterTextSplitter)
 
 def test_json_loader_specific(json_loader):

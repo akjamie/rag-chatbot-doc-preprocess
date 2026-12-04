@@ -80,16 +80,16 @@ class TestIndexLogHelper:
         )
 
     def test_list_logs(self, helper, mock_repository):
-        mock_repository.list_logs.return_value = []
+        mock_repository.find_all.return_value = []
         result = helper.list_logs(page=1, page_size=10)
         assert result == []
-        mock_repository.list_logs.assert_called_once_with(1, 10, None)
+        mock_repository.find_all.assert_called_once_with(1, 10, None)
 
     def test_list_logs_with_search(self, helper, mock_repository):
-        mock_repository.list_logs.return_value = []
-        result = helper.list_logs(page=1, page_size=10, search="test")
+        mock_repository.find_all.return_value = []
+        result = helper.list_logs(page=1, page_size=10, filters={"search": "test"})
         assert result == []
-        mock_repository.list_logs.assert_called_once_with(1, 10, "test")
+        mock_repository.find_all.assert_called_once_with(1, 10, {"search": "test"})
 
     def test_get_stalled_index_logs(self, helper, mock_repository):
         stalled_time = datetime.now(timezone.utc)

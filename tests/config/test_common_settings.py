@@ -22,6 +22,8 @@ def mock_logger(monkeypatch):
     class MockLogger:
         def info(self, msg, *args, **kwargs):
             pass
+        def warning(self, msg, *args, **kwargs):
+            pass
         def error(self, msg, *args, **kwargs):
             pass
         def debug(self, msg, *args, **kwargs):
@@ -40,7 +42,8 @@ def test_config_initialization_with_valid_file(tmp_path, monkeypatch, mock_logge
     # Use leading slash to match implementation
     config = CommonConfig(config_path="/app.yaml")
     assert config is not None
-    assert isinstance(config.get_query_config(), dict)
+    assert isinstance(config.config, dict)
+    assert "app" in config.config
 
 @pytest.mark.usefixtures("mock_logger")
 def test_get_model_config(common_config):
