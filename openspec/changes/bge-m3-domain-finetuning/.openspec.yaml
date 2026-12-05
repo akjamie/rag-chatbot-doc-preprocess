@@ -2,11 +2,12 @@ schema: agentic-repo-change
 created: 2026-12-03
 requirement: "Phase 4: BGE-M3 domain fine-tuning pipeline with hard-negative mining and retrieval evaluation"
 grillMode: "none"
-changeType: "change"
-workflowMode: "spec-first"
-governanceMode: "spec-first"
-level: "L2"
+changeType: "change"workflowMode: "spec-first"
+governanceMode: "spec-first"level: "L3"
 levelReason: "Touches Graphify AST architectural hub: config/common_settings.py (41 inbound refs)"
 targetBranch: "main"
 lastPrType: "spec"
 prUrl: "https://github.com/akjamie/rag-chatbot-doc-preprocess/pull/11"
+specSha: f1fc113862f44d6e66eeaccf0f127e994e00a1b9
+status: ready_for_impl
+escalatedInImpl: "true"
