@@ -10,7 +10,8 @@ from langchain_core.documents import Document
 
 from utils.logging_util import logger
 
-_LLM_SAFE_SENSITIVITIES = {"public", "internal"}
+LLM_SAFE_SENSITIVITIES = frozenset({"public", "internal"})
+_LLM_SAFE_SENSITIVITIES = LLM_SAFE_SENSITIVITIES
 _BULLET_PREFIX_RE = re.compile(r"^\s*(?:[-*]|\d+[.)])\s*")
 _ENRICHMENT_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=2)
 

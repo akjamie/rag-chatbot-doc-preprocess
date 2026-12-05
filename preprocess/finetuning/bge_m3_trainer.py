@@ -9,7 +9,7 @@ from typing import Any, Callable, Dict, List, Optional, Set
 
 from langchain_core.documents import Document
 
-from preprocess.enrichment.contextual_enricher import _LLM_SAFE_SENSITIVITIES
+from preprocess.enrichment.contextual_enricher import LLM_SAFE_SENSITIVITIES
 from preprocess.index_log import Status
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
@@ -29,8 +29,9 @@ def lexical_similarity(query: str, text: str) -> float:
 
 
 def lexical_retriever(query: str, corpus_docs: List[Document], top_k: int = 5) -> List[Document]:
-    """Deterministic offline lexical retriever over corpus_docs."""
+    """Deterministic offline lexical retriever over corpus_docs (filters zero-overlap noise)."""
     scored = [(lexical_similarity(query, d.page_content), d) for d in corpus_docs]
+    scored = [item for item in scored if item[0] > 0.0]
     scored.sort(key=lambda item: item[0], reverse=True)
     return [doc for _score, doc in scored[: max(1, int(top_k))]]
 
@@ -43,7 +44,7 @@ class BGEM3FineTuneDatasetBuilder:
         meta = getattr(doc, "metadata", None) or {}
         return (
             meta.get("status") == Status.INDEXED.value
-            and meta.get("sensitivity") in _LLM_SAFE_SENSITIVITIES
+            and meta.get("sensitivity") in LLM_SAFE_SENSITIVITIES
         )
 
     def build_triplets(
@@ -159,11 +160,20 @@ class BGEM3DomainTrainer:
             )
             return manifest
 
-        from sentence_transformers import InputExample, SentenceTransformer, losses
-        from torch.utils.data import DataLoader
+        try:
+            from sentence_transformers import InputExample, SentenceTransformer, losses
+            from torch.utils.data import DataLoader
+        except ImportError as exc:
+            raise RuntimeError(
+                "Training dependencies missing; install with `pip install -r requirements-train.txt`."
+            ) from exc
 
         model = SentenceTransformer(self.model_name)
-        examples = [InputExample(texts=[r["query"], r["pos"], r["neg"][0]]) for r in rows]
+        examples = [
+            InputExample(texts=[r["query"], r["pos"], neg])
+            for r in rows
+            for neg in r["neg"]
+        ]
         loader = DataLoader(examples, shuffle=True, batch_size=batch_size)
         train_loss = losses.MultipleNegativesRankingLoss(model=model)
         model.fit(train_objectives=[(loader, train_loss)], epochs=epochs, show_progress_bar=False)

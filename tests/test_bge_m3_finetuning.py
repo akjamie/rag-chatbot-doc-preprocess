@@ -160,3 +160,50 @@ def test_finetune_bgem3_cli_build_train_eval_and_exit_codes(tmp_path: Path, caps
     assert "baseline" in cmp_out and "finetuned" in cmp_out and "delta" in cmp_out
 
     assert finetune_bgem3.main(["eval", "--golden", str(golden_file), "--corpus", str(corpus_file), "--model-dir", str(tmp_path / "missing_dir")]) == 1
+
+
+def test_trainer_non_dry_run_uses_all_hard_negatives(tmp_path: Path, monkeypatch):
+    """R1-#3 & Advisory #4: Non-dry-run expands all mined hard negatives into InputExample and invokes fit/save."""
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    triplets_path = tmp_path / "triplets.jsonl"
+    triplets_path.write_text(
+        json.dumps({"query": "q1", "pos": "pos1", "neg": ["neg1", "neg2"]}) + "\n",
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "trained_out"
+
+    captured = {}
+
+    class FakeInputExample:
+        def __init__(self, texts):
+            self.texts = texts
+
+    fake_model = MagicMock()
+
+    def _fake_fit(train_objectives, epochs, show_progress_bar):
+        loader, _loss = train_objectives[0]
+        captured["examples"] = list(loader.dataset)
+
+    fake_model.fit.side_effect = _fake_fit
+    fake_st = SimpleNamespace(
+        InputExample=FakeInputExample,
+        SentenceTransformer=MagicMock(return_value=fake_model),
+        losses=SimpleNamespace(MultipleNegativesRankingLoss=MagicMock(return_value="mnrl")),
+    )
+    fake_torch_data = SimpleNamespace(DataLoader=lambda ds, shuffle, batch_size: SimpleNamespace(dataset=ds))
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake_st)
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(utils=SimpleNamespace(data=fake_torch_data)))
+    monkeypatch.setitem(sys.modules, "torch.utils", SimpleNamespace(data=fake_torch_data))
+    monkeypatch.setitem(sys.modules, "torch.utils.data", fake_torch_data)
+
+    trainer = BGEM3DomainTrainer(model_name="BAAI/bge-m3")
+    res = trainer.train(str(triplets_path), str(out_dir), epochs=1, batch_size=2, dry_run=False)
+    assert res["status"] == "trained"
+    assert res["loss_fn"] == "MultipleNegativesRankingLoss"
+    assert len(captured["examples"]) == 2
+    assert captured["examples"][0].texts == ["q1", "pos1", "neg1"]
+    assert captured["examples"][1].texts == ["q1", "pos1", "neg2"]
+    fake_model.save.assert_called_once_with(str(out_dir))

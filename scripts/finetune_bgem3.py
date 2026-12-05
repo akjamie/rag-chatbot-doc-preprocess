@@ -52,10 +52,14 @@ def _build_model_retriever(model_dir: Path) -> tuple[Callable[[str, List[Documen
     from sentence_transformers import SentenceTransformer
 
     model = SentenceTransformer(str(model_dir))
+    cached_vecs: Dict[int, Any] = {}
 
     def _dense_retriever(query: str, corpus_docs: List[Document], top_k: int) -> List[Document]:
+        key = id(corpus_docs)
+        if key not in cached_vecs:
+            cached_vecs[key] = model.encode([d.page_content for d in corpus_docs], normalize_embeddings=True)
+        d_vecs = cached_vecs[key]
         q_vec = model.encode(query, normalize_embeddings=True)
-        d_vecs = model.encode([d.page_content for d in corpus_docs], normalize_embeddings=True)
         scored = sorted(
             zip((d_vecs @ q_vec).tolist(), corpus_docs),
             key=lambda item: item[0],

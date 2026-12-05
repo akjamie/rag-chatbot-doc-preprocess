@@ -4,8 +4,6 @@ from datetime import datetime, UTC
 import hashlib
 
 from langchain_core.documents import Document
-from langchain_postgres import PGVector
-from langchain_redis import RedisVectorStore
 
 from preprocess.doc_index_log_processor import DocEmbeddingsProcessor
 from preprocess.index_log import Status, IndexLog, SourceType
