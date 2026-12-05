@@ -123,8 +123,14 @@ class BGEM3DomainTrainer:
             if not line:
                 continue
             item = json.loads(line)
-            if not item.get("query") or not item.get("pos") or not item.get("neg"):
-                raise ValueError("Each triplet must contain non-empty query, pos, and neg.")
+            if (
+                not item.get("query")
+                or not item.get("pos")
+                or not isinstance(item.get("neg"), list)
+                or not item["neg"]
+                or not all(isinstance(n, str) and n for n in item["neg"])
+            ):
+                raise ValueError("Each triplet must contain non-empty query, pos, and non-empty list[str] neg.")
             rows.append(item)
         if not rows:
             raise ValueError("Triplets file is empty.")

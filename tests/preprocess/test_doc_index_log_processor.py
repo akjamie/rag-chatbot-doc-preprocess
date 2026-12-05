@@ -10,13 +10,13 @@ from preprocess.index_log import Status, IndexLog, SourceType
 
 
 @pytest.fixture
-def mock_yaml_config():
+def mock_yaml_config(tmp_path):
     return {
         'app': {
             'embedding': {
-                'input_path': '/test/input',
-                'staging_path': '/test/staging',
-                'archive_path': '/test/archive',
+                'input_path': str(tmp_path / 'input'),
+                'staging_path': str(tmp_path / 'staging'),
+                'archive_path': str(tmp_path / 'archive'),
                 'trunk_size': 1000,
                 'overlap': 200,
                 'vector_store': {'enabled': False},
@@ -32,11 +32,11 @@ def mock_yaml_config():
     }
 
 @pytest.fixture
-def mock_common_config(mock_yaml_config):
+def mock_common_config(mock_yaml_config, tmp_path):
     with patch('config.common_settings.CommonConfig.load_yaml_file', return_value=mock_yaml_config), \
          patch('config.common_settings.os.path.exists', return_value=True), \
          patch('config.common_settings.dotenv.load_dotenv'), \
-         patch('config.common_settings.BASE_DIR', '/test'):
+         patch('config.common_settings.BASE_DIR', str(tmp_path)):
         from config.common_settings import CommonConfig
         return CommonConfig()
 
