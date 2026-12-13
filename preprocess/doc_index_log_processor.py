@@ -139,7 +139,6 @@ class DocEmbeddingsProcessor:
         self.logger.info(f"Found document with id {log_id}: {log}")
         return log
 
-    @DeprecationWarning
     def get_document_chunks(self, log_id: str, page: int = 1, page_size: int = 10) -> ChunkListResponse:
         """
         Retrieve embedded chunks for a document with pagination, ordered by page number
@@ -149,14 +148,55 @@ class DocEmbeddingsProcessor:
         if not doc:
             raise ValueError(f"Document with id {log_id} not found")
 
-        # Verify vector store type
+        offset = (page - 1) * page_size
 
+        # Qdrant vector store path
+        if hasattr(self.vector_store, "client") and hasattr(self.vector_store, "collection_name"):
+            from qdrant_client.models import Filter, FieldCondition, MatchValue
+
+            points, _ = self.vector_store.client.scroll(
+                collection_name=self.vector_store.collection_name,
+                scroll_filter=Filter(
+                    must=[FieldCondition(key="metadata.log_index_id", match=MatchValue(value=log_id))]
+                ),
+                limit=1000,
+                with_payload=True,
+                with_vectors=False,
+            )
+            if not points and doc.source:
+                points, _ = self.vector_store.client.scroll(
+                    collection_name=self.vector_store.collection_name,
+                    scroll_filter=Filter(
+                        must=[FieldCondition(key="metadata.source", match=MatchValue(value=doc.source))]
+                    ),
+                    limit=1000,
+                    with_payload=True,
+                    with_vectors=False,
+                )
+
+            total = len(points)
+            page_points = points[offset : offset + page_size]
+            chunk_responses = [
+                DocumentChunk(
+                    id=str((pt.payload or {}).get("metadata", {}).get("chunk_id") or pt.id),
+                    content=(pt.payload or {}).get("page_content", ""),
+                    metadata=(pt.payload or {}).get("metadata", {}),
+                    source=(pt.payload or {}).get("metadata", {}).get("source", doc.source or ""),
+                    source_type=(pt.payload or {}).get("metadata", {}).get("source_type", doc.source_type or ""),
+                )
+                for pt in page_points
+            ]
+            return ChunkListResponse(
+                chunks=chunk_responses,
+                total=total,
+                page=page,
+                page_size=page_size,
+            )
+
+        # Verify PGVector fallback
         from langchain_postgres import PGVector
         if not isinstance(self.vector_store, PGVector):
-            raise ValueError("Operation only supported for PGVector store")
-
-        # Calculate offset
-        offset = (page - 1) * page_size
+            raise ValueError("Operation only supported for Qdrant or PGVector store")
 
         # Use PGVector's similarity_search with filter and order_by
         filter_dict = {
