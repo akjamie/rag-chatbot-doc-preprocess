@@ -492,7 +492,13 @@ def update_document_metadata(
     if payload.tier is not None:
         existing.tier = payload.tier
     if payload.refresh_cron is not None:
-        existing.refresh_cron = payload.refresh_cron
+        cron_val = payload.refresh_cron.strip()
+        if cron_val and existing.source_type not in {SourceType.WEB_PAGE.value, SourceType.CONFLUENCE.value}:
+            raise HTTPException(
+                status_code=400,
+                detail="Cron refresh is only supported for web_page and confluence sources."
+            )
+        existing.refresh_cron = cron_val or None
     existing.modified_at = datetime.now(UTC)
     existing.modified_by = x_user_id
     saved = repo.save(existing)
