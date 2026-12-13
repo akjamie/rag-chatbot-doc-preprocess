@@ -288,14 +288,14 @@ async def upload_document(
             # check if file already exists in staging
             if os.path.exists(staging_file_path):
                 raise HTTPException(
-                    status_code=500,
+                    status_code=409,
                     detail=f"File with the same name already exists in staging: {staging_file_path}"
                 )
 
             # check if file already exists in archive
             if os.path.exists(os.path.join(base_config.get_embedding_config()["archive_path"], safe_filename)):
                 raise HTTPException(
-                    status_code=500,
+                    status_code=409,
                     detail=f"File with the same name already exists in archive: {os.path.join(base_config.get_embedding_config()['archive_path'], safe_filename)}"
                 )
             
@@ -330,7 +330,7 @@ async def upload_document(
             # check if the source + source type has already existed in index log
             if doc_processor.index_log_helper.find_by_source(source, source_type):
                 raise HTTPException(
-                    status_code=500,
+                    status_code=409,
                     detail=f"Document with source {source} and source type {source_type} already exists"
                 )
 
@@ -342,7 +342,11 @@ async def upload_document(
         )
         
         return result
-        
+
+    except HTTPException:
+        if category == DocumentCategory.FILE and 'staging_file_path' in locals() and os.path.exists(staging_file_path):
+            os.remove(staging_file_path)
+        raise
     except Exception as e:
         logger.error(f"Error in upload_document: {str(e)}, stack_trace:{traceback.format_exc()}")
         if category == DocumentCategory.FILE and 'staging_file_path' in locals() and os.path.exists(staging_file_path):
