@@ -56,6 +56,7 @@ class IndexLog(Base):
     certification_expiry = Column(DateTime, nullable=True)
     supersedes = Column(String(255), nullable=True)
     acl_groups = Column(Text, nullable=True)
+    refresh_cron = Column(String(64), nullable=True)
 
     __table_args__ = (
         UniqueConstraint('source', 'source_type', name='uix_source_source_type'),

@@ -20,6 +20,7 @@ _INDEX_LOG_EXTRA_COLUMNS = {
     "certification_expiry": "TIMESTAMP",
     "supersedes": "VARCHAR(255)",
     "acl_groups": "TEXT",
+    "refresh_cron": "VARCHAR(64)",
 }
 
 
@@ -159,7 +160,16 @@ class IndexLogRepository(BaseRepository[IndexLog]):
             created_by=db_obj.created_by,
             modified_at=db_obj.modified_at,
             modified_by=db_obj.modified_by,
-            error_message=db_obj.error_message
+            error_message=db_obj.error_message,
+            owner=db_obj.owner,
+            sensitivity=db_obj.sensitivity,
+            tier=db_obj.tier,
+            certified_by=db_obj.certified_by,
+            certified_date=db_obj.certified_date,
+            certification_expiry=db_obj.certification_expiry,
+            supersedes=db_obj.supersedes,
+            acl_groups=db_obj.acl_groups,
+            refresh_cron=getattr(db_obj, "refresh_cron", None),
         )
 
     def find_all_with_count(self, page: int = 1, page_size: int = 10, filters: dict = None) -> Tuple[List[IndexLog], int]:

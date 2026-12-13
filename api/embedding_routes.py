@@ -65,7 +65,23 @@ class IndexLogResponse(BaseModel):
     created_by: str
     modified_at: datetime
     modified_by: str
-    error_message: Optional[str]
+    error_message: Optional[str] = None
+    owner: Optional[str] = None
+    sensitivity: Optional[str] = None
+    tier: Optional[int] = None
+    certified_by: Optional[str] = None
+    certified_date: Optional[datetime] = None
+    certification_expiry: Optional[datetime] = None
+    supersedes: Optional[str] = None
+    acl_groups: Optional[str] = None
+    refresh_cron: Optional[str] = None
+
+
+class DocumentMetadataUpdate(BaseModel):
+    owner: Optional[str] = None
+    sensitivity: Optional[str] = None
+    tier: Optional[int] = None
+    refresh_cron: Optional[str] = None
 
 
 class TextContent(BaseModel):
@@ -169,7 +185,16 @@ def list_documents(
                 created_by=log.created_by,
                 modified_at=log.modified_at,
                 modified_by=log.modified_by,
-                error_message=log.error_message
+                error_message=log.error_message,
+                owner=log.owner,
+                sensitivity=log.sensitivity,
+                tier=log.tier,
+                certified_by=log.certified_by,
+                certified_date=log.certified_date,
+                certification_expiry=log.certification_expiry,
+                supersedes=log.supersedes,
+                acl_groups=log.acl_groups,
+                refresh_cron=getattr(log, "refresh_cron", None),
             ) for log in logs
         ]
 
@@ -426,3 +451,69 @@ def get_document_chunks(
                 "error_code": "INTERNAL_SERVER_ERROR"
             }
         )
+
+
+@router.post("/docs/{log_id}/refresh")
+def refresh_document(
+    log_id: str,
+    x_user_id: str = Header(default="admin")
+):
+    """Queue an existing document for immediate re-indexing / refresh."""
+    from datetime import UTC
+    from preprocess.index_log import Status
+    repo = IndexLogRepository(base_config.get_db_manager())
+    existing = repo.find_by_id(log_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail=f"Document with id {log_id} not found")
+    existing.status = Status.PENDING.value
+    existing.modified_at = datetime.now(UTC)
+    existing.modified_by = x_user_id
+    existing.error_message = None
+    repo.save(existing)
+    return {"message": f"Document {log_id} queued for refresh", "id": log_id, "status": existing.status}
+
+
+@router.patch("/docs/{log_id}/metadata", response_model=IndexLogResponse)
+def update_document_metadata(
+    log_id: str,
+    payload: DocumentMetadataUpdate,
+    x_user_id: str = Header(default="admin")
+):
+    """Update governance & cron refresh metadata for a KB document."""
+    from datetime import UTC
+    repo = IndexLogRepository(base_config.get_db_manager())
+    existing = repo.find_by_id(log_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail=f"Document with id {log_id} not found")
+    if payload.owner is not None:
+        existing.owner = payload.owner
+    if payload.sensitivity is not None:
+        existing.sensitivity = payload.sensitivity
+    if payload.tier is not None:
+        existing.tier = payload.tier
+    if payload.refresh_cron is not None:
+        existing.refresh_cron = payload.refresh_cron
+    existing.modified_at = datetime.now(UTC)
+    existing.modified_by = x_user_id
+    saved = repo.save(existing)
+    return IndexLogResponse(
+        id=saved.id,
+        source=saved.source,
+        source_type=saved.source_type,
+        status=saved.status,
+        checksum=saved.checksum,
+        created_at=saved.created_at,
+        created_by=saved.created_by,
+        modified_at=saved.modified_at,
+        modified_by=saved.modified_by,
+        error_message=saved.error_message,
+        owner=saved.owner,
+        sensitivity=saved.sensitivity,
+        tier=saved.tier,
+        certified_by=saved.certified_by,
+        certified_date=saved.certified_date,
+        certification_expiry=saved.certification_expiry,
+        supersedes=saved.supersedes,
+        acl_groups=saved.acl_groups,
+        refresh_cron=getattr(saved, "refresh_cron", None),
+    )
