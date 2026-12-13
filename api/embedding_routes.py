@@ -115,6 +115,7 @@ def get_document_by_id(log_id: str):
 def list_documents(
     page: int = Query(1, gt=0),
     page_size: int = Query(10, gt=0),
+    search: Optional[str] = None,
     source: Optional[str] = None,
     source_type: Optional[SourceType] = None,
     status: Optional[str] = None,
@@ -132,10 +133,12 @@ def list_documents(
         
         # Build filter conditions
         filters = {}
+        if search:
+            filters['search'] = search
         if source:
             filters['source'] = source
         if source_type:
-            filters['source_type'] = source_type
+            filters['source_type'] = source_type.value if hasattr(source_type, 'value') else str(source_type)
         if status:
             filters['status'] = status.upper()
         if created_by:

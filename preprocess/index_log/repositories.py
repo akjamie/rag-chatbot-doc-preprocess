@@ -177,6 +177,15 @@ class IndexLogRepository(BaseRepository[IndexLog]):
 
                 # Apply filters to both queries
                 if filters:
+                    if filters.get('search'):
+                        term = filters['search'].strip()
+                        if term:
+                            filter_condition = or_(
+                                IndexLog.id.ilike(f'%{term}%'),
+                                IndexLog.source.ilike(f'%{term}%'),
+                            )
+                            query = query.filter(filter_condition)
+                            count_query = count_query.filter(filter_condition)
                     if filters.get('source'):
                         filter_condition = IndexLog.source.ilike(f'%{filters["source"]}%')
                         query = query.filter(filter_condition)
@@ -243,6 +252,15 @@ class IndexLogRepository(BaseRepository[IndexLog]):
                 query = session.query(IndexLog)
 
                 if filters:
+                    if filters.get('search'):
+                        term = filters['search'].strip()
+                        if term:
+                            query = query.filter(
+                                or_(
+                                    IndexLog.id.ilike(f'%{term}%'),
+                                    IndexLog.source.ilike(f'%{term}%'),
+                                )
+                            )
                     if filters.get('source'):
                         query = query.filter(IndexLog.source.ilike(f'%{filters["source"]}%'))
                     if filters.get('source_type'):
