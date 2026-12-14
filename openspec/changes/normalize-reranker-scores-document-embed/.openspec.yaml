@@ -1,0 +1,10 @@
+schema: agentic-repo-change
+created: 2026-12-14
+requirement: "normalize reranker scores and add document embedding details endpoint"
+grillMode: "none"
+changeType: "feature"
+workflowMode: "single-pr"
+governanceMode: "auto"
+level: "L1"
+levelReason: "bounded local module change"
+status: "ready_for_impl"

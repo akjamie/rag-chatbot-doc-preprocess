@@ -1,0 +1,66 @@
+# ASdlc Latest Risk Assessment Snapshot
+# Generated at: 2026-12-14T14:22:07.743Z
+# Change: normalize-reranker-scores-document-embed (seq: 3)
+
+schema_version: 1
+change_id: normalize-reranker-scores-document-embed
+seq: 3
+prev_hash: efeda295a5a7ac9a619c0704e99da0721a8a4ced3eabcc55dad8dc8b4e920c86
+timestamp: 2026-12-14T14:22:07.743Z
+actor:
+  type: system
+  id: asdlc
+stage: impl
+role: primary
+compared_to: null
+status: ready
+verdict: ok
+defaulted_cause: null
+change_type: chore
+source:
+  base_sha: origin/main
+  head_sha: HEAD
+  harness_rules_version: 2026.10.0
+  engine_version: 1.9.0
+  task_ref: null
+  models: []
+risk:
+  level: L1
+  confidence: high
+vectors:
+  v1_intent:
+    level: L1
+    confidence: high
+    evaluator_mode: heuristic_seed
+    evidence: []
+    unresolved: []
+    mandatory_human_review: false
+    no_signal: false
+  v2_security:
+    level: L1
+    confidence: high
+    evidence: []
+    unresolved: []
+    mandatory_human_review: false
+    no_signal: true
+  v3_topology:
+    level: L1
+    confidence: high
+    evidence: []
+    unresolved: []
+    mandatory_human_review: false
+    no_signal: true
+governance:
+  workflow_mode: single-pr
+  spec_approval: automatic
+  implementation_review: ai
+  auto_approval: enabled
+  mode: auto
+reason_codes: []
+observations: []
+transition:
+  from_level: L1
+  to_level: L1
+  direction: same
+  triggers: []
+hash: ddba0113d27592698165f362ca755ab8e72ecc6d03e36855403fc802d3947911

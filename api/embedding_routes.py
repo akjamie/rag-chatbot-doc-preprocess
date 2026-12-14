@@ -499,6 +499,83 @@ def delete_document(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@router.get("/docs/{log_id}/details", dependencies=[Depends(get_current_user)])
+def get_document_details(log_id: str):
+    """Return document metadata, O(1) Qdrant chunk count, embedding config, and recent events."""
+    repo = IndexLogRepository(base_config.get_db_manager())
+    doc = repo.find_by_id(log_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail=f"Document with id {log_id} not found")
+
+    collection_name = base_config.get_embedding_config("vector_store.collection_name", "rag_docs")
+    embedding_model = base_config.config.get("app", {}).get("models", {}).get("embedding", {}).get("model", "BAAI/bge-m3")
+    hybrid_enabled = bool(base_config.get_embedding_config("hybrid_indexing.enabled", False))
+    chunk_count = 0
+    try:
+        vs = base_config.get_vector_store()
+        client = getattr(vs, "client", None)
+        if client is not None:
+            from qdrant_client.http.models import Filter, FieldCondition, MatchValue
+            res = client.count(
+                collection_name=collection_name,
+                count_filter=Filter(
+                    must=[FieldCondition(key="metadata.log_index_id", match=MatchValue(value=log_id))]
+                ),
+                exact=True,
+            )
+            chunk_count = int(getattr(res, "count", 0) or 0)
+    except Exception as count_err:
+        logger.warning(f"Failed to count Qdrant chunks for {log_id}: {count_err}")
+
+    ev_repo = IndexEventRepository(base_config.get_db_manager())
+    events, _ = ev_repo.list_events(log_id=log_id, page=1, page_size=10, days=30)
+
+    return {
+        "document": IndexLogResponse(
+            id=doc.id,
+            source=doc.source,
+            source_type=doc.source_type,
+            status=doc.status,
+            checksum=doc.checksum,
+            created_at=doc.created_at,
+            created_by=doc.created_by,
+            modified_at=doc.modified_at,
+            modified_by=doc.modified_by,
+            error_message=doc.error_message,
+            owner=getattr(doc, "owner", None),
+            sensitivity=getattr(doc, "sensitivity", None),
+            tier=getattr(doc, "tier", None),
+            certified_by=getattr(doc, "certified_by", None),
+            certified_date=getattr(doc, "certified_date", None),
+            certification_expiry=getattr(doc, "certification_expiry", None),
+            supersedes=getattr(doc, "supersedes", None),
+            acl_groups=getattr(doc, "acl_groups", None),
+            refresh_cron=getattr(doc, "refresh_cron", None),
+            labels=_parse_labels(getattr(doc, "labels", None)),
+        ),
+        "embedding": {
+            "collection_name": collection_name,
+            "embedding_model": embedding_model,
+            "hybrid_enabled": hybrid_enabled,
+            "vector_schema": "dense (1024, Cosine) + sparse" if hybrid_enabled else "dense (Cosine)",
+            "chunk_count": chunk_count,
+        },
+        "recent_events": [
+            IndexEventResponse(
+                id=e.id,
+                log_id=e.log_id,
+                source=e.source,
+                event_type=e.event_type,
+                level=e.level,
+                message=e.message,
+                actor=e.actor,
+                created_at=e.created_at,
+            )
+            for e in events
+        ],
+    }
+
+
 @router.get("/docs/{log_id}/chunks", response_model=ChunkListResponse, dependencies=[Depends(get_current_user)])
 def get_document_chunks(
     log_id: str,
@@ -872,14 +949,22 @@ def search_knowledge_base(payload: SearchRequest):
 
     if payload.rerank and hits:
         try:
+            import math
             reranker = base_config.get_model("rerank")
             pairs = [[query_text, h["content"]] for h in hits]
-            scores = reranker.compute_score(pairs)
+            try:
+                scores = reranker.compute_score(pairs, normalize=True)
+            except TypeError:
+                raw_scores = reranker.compute_score(pairs)
+                if isinstance(raw_scores, (int, float)):
+                    raw_scores = [raw_scores]
+                scores = [1.0 / (1.0 + math.exp(-max(-50.0, min(50.0, float(s))))) for s in raw_scores]
             if isinstance(scores, (int, float)):
                 scores = [scores]
             for h, r_score in zip(hits, scores):
-                h["rerank_score"] = float(r_score)
-                h["score"] = float(r_score)
+                val = max(0.0, min(1.0, float(r_score)))
+                h["rerank_score"] = val
+                h["score"] = val
             hits.sort(key=lambda x: x["score"], reverse=True)
         except Exception as rerank_err:
             logger.warning(f"Rerank skipped in /embedding/search: {rerank_err}")

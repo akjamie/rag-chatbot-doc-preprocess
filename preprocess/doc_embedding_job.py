@@ -427,7 +427,7 @@ class DocEmbeddingJob:
                 log.status = Status.QUARANTINED
                 log.error_message = "; ".join(gate_result.reasons)
                 self.index_log_helper.save(log)
-                self._record_event("INGEST_QUARANTINED", log.error_message, level="WARNING", log_id=log.id, source=log.source, actor=log.modified_by)
+                self._record_event("INGEST_QUARANTINED", log.error_message, level="WARNING", log_id=log.id, source=log.source, actor=getattr(log, "modified_by", None) or "system")
                 self.logger.warning(f"Document quarantined ({log.source}): {log.error_message}")
                 return
 
