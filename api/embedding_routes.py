@@ -18,7 +18,7 @@ from preprocess.index_log.index_log_helper import IndexLogHelper
 import re
 from urllib.parse import unquote
 
-from preprocess.index_log.repositories import IndexLogRepository
+from preprocess.index_log.repositories import IndexLogRepository, IndexEventRepository
 from utils.logging_util import logger
 
 from preprocess.loader.loader_factories import DocumentLoaderFactory
@@ -96,6 +96,65 @@ def _parse_labels(raw: Optional[str]) -> List[str]:
     except Exception:
         pass
     return [x.strip() for x in str(raw).split(",") if x.strip()]
+
+
+def _record_kb_event(
+    event_type: str,
+    message: str,
+    level: str = "INFO",
+    log_id: Optional[str] = None,
+    source: Optional[str] = None,
+    actor: Optional[str] = None,
+) -> None:
+    try:
+        IndexEventRepository(base_config.get_db_manager()).record_event(
+            event_type=event_type,
+            message=message,
+            level=level,
+            log_id=log_id,
+            source=source,
+            actor=actor,
+        )
+    except Exception as exc:
+        logger.warning(f"Failed to record KB event {event_type}: {exc}")
+
+
+class IndexEventResponse(BaseModel):
+    id: str
+    log_id: Optional[str] = None
+    source: Optional[str] = None
+    event_type: str
+    level: str
+    message: str
+    actor: Optional[str] = None
+    created_at: datetime
+
+
+class PaginatedEventsResponse(BaseModel):
+    items: List[IndexEventResponse]
+    total: int
+    page: int
+    page_size: int
+    retention_days: int = 30
+
+
+class SearchFilters(BaseModel):
+    labels: Optional[List[str]] = None
+    tier: Optional[List[int]] = None
+    sensitivity: Optional[List[str]] = None
+    source_type: Optional[List[str]] = None
+    owner: Optional[str] = None
+    doc_ids: Optional[List[str]] = None
+
+
+class SearchRequest(BaseModel):
+    query: str
+    mode: str = "hybrid"
+    top_k: int = 5
+    rerank: bool = True
+    min_score: float = 0.0
+    filters: Optional[SearchFilters] = None
+    explain: bool = True
 
 
 class TextContent(BaseModel):
@@ -383,6 +442,14 @@ async def upload_document(
             source_type=source_type,
             user_id=x_user_id
         )
+        _record_kb_event(
+            "INGEST_QUEUED",
+            f"Queued {source_type} document for indexing: {source}",
+            level="INFO",
+            log_id=getattr(result, "id", None) if not isinstance(result, dict) else result.get("id"),
+            source=source,
+            actor=x_user_id,
+        )
         
         return result
 
@@ -485,6 +552,14 @@ def refresh_document(
     existing.modified_by = x_user_id
     existing.error_message = None
     repo.save(existing)
+    _record_kb_event(
+        "REFRESH_QUEUED",
+        f"Manual refresh queued for {existing.source}",
+        level="INFO",
+        log_id=log_id,
+        source=existing.source,
+        actor=x_user_id,
+    )
     return {"message": f"Document {log_id} queued for refresh", "id": log_id, "status": existing.status}
 
 
@@ -520,6 +595,14 @@ def update_document_metadata(
     existing.modified_at = datetime.now(UTC)
     existing.modified_by = x_user_id
     saved = repo.save(existing)
+    _record_kb_event(
+        "METADATA_UPDATED",
+        f"Updated metadata/labels for {saved.source}",
+        level="INFO",
+        log_id=log_id,
+        source=saved.source,
+        actor=x_user_id,
+    )
     return IndexLogResponse(
         id=saved.id,
         source=saved.source,
@@ -542,3 +625,208 @@ def update_document_metadata(
         refresh_cron=getattr(saved, "refresh_cron", None),
         labels=_parse_labels(getattr(saved, "labels", None)),
     )
+
+
+@router.get("/events", response_model=PaginatedEventsResponse)
+def list_events(
+    page: int = Query(1, gt=0),
+    page_size: int = Query(20, gt=0, le=100),
+    log_id: Optional[str] = None,
+    level: Optional[str] = None,
+    event_type: Optional[str] = None,
+    days: int = Query(30, ge=1, le=30),
+):
+    """List structured KB ingestion/governance events (30-day retention)."""
+    repo = IndexEventRepository(base_config.get_db_manager())
+    items, total = repo.list_events(
+        page=page,
+        page_size=page_size,
+        log_id=log_id,
+        level=level,
+        event_type=event_type,
+        days=days,
+    )
+    return PaginatedEventsResponse(
+        items=[
+            IndexEventResponse(
+                id=ev.id,
+                log_id=ev.log_id,
+                source=ev.source,
+                event_type=ev.event_type,
+                level=ev.level,
+                message=ev.message,
+                actor=ev.actor,
+                created_at=ev.created_at,
+            )
+            for ev in items
+        ],
+        total=total,
+        page=page,
+        page_size=page_size,
+        retention_days=30,
+    )
+
+
+@router.post("/search")
+def search_knowledge_base(payload: SearchRequest):
+    """Read-only KB retrieval endpoint supporting hybrid, semantic, sparse, rerank, and label filters."""
+    import time
+    import zlib
+    from collections import Counter
+
+    started = time.perf_counter()
+    query_text = (payload.query or "").strip()
+    if not query_text:
+        raise HTTPException(status_code=400, detail="query must not be empty")
+
+    mode = (payload.mode or "hybrid").lower()
+    if mode not in {"hybrid", "semantic", "sparse"}:
+        raise HTTPException(status_code=400, detail="mode must be 'hybrid', 'semantic', or 'sparse'")
+
+    top_k = max(1, min(int(payload.top_k or 5), 50))
+    candidate_k = top_k * 4 if payload.rerank else top_k * 2
+
+    vector_store = base_config.get_vector_store()
+    if not (hasattr(vector_store, "client") and hasattr(vector_store, "collection_name")):
+        raise HTTPException(status_code=501, detail="Search endpoint requires Qdrant vector store")
+
+    from qdrant_client.models import (
+        Filter,
+        FieldCondition,
+        MatchAny,
+        MatchValue,
+        Prefetch,
+        FusionQuery,
+        Fusion,
+        SparseVector,
+    )
+
+    must_conditions = []
+    f = payload.filters
+    if f:
+        if f.source_type:
+            must_conditions.append(FieldCondition(key="metadata.source_type", match=MatchAny(any=f.source_type)))
+        if f.tier:
+            must_conditions.append(FieldCondition(key="metadata.tier", match=MatchAny(any=f.tier)))
+        if f.sensitivity:
+            must_conditions.append(FieldCondition(key="metadata.sensitivity", match=MatchAny(any=f.sensitivity)))
+        if f.owner:
+            must_conditions.append(FieldCondition(key="metadata.owner", match=MatchValue(value=f.owner)))
+        if f.doc_ids:
+            must_conditions.append(FieldCondition(key="metadata.doc_id", match=MatchAny(any=f.doc_ids)))
+
+    q_filter = Filter(must=must_conditions) if must_conditions else None
+    client = vector_store.client
+    collection_name = vector_store.collection_name
+
+    def _build_sparse(text_val: str) -> SparseVector:
+        tokens = [t for t in re.findall(r"\w+", text_val.lower()) if t]
+        counts = Counter(tokens)
+        indices, values = [], []
+        for tok, cnt in counts.items():
+            idx = zlib.crc32(tok.encode("utf-8")) & 0x7FFFFFFF
+            indices.append(idx)
+            values.append(float(cnt))
+        return SparseVector(indices=indices, values=values)
+
+    dense_vec = None
+    if mode in {"semantic", "hybrid"}:
+        embedder = base_config.get_model("embedding")
+        dense_vec = embedder.embed_query(query_text)
+
+    if mode == "semantic":
+        res = client.query_points(
+            collection_name=collection_name,
+            query=dense_vec,
+            using="dense",
+            query_filter=q_filter,
+            limit=candidate_k,
+            with_payload=True,
+        )
+        points = res.points
+    elif mode == "sparse":
+        sparse_vec = _build_sparse(query_text)
+        res = client.query_points(
+            collection_name=collection_name,
+            query=sparse_vec,
+            using="sparse",
+            query_filter=q_filter,
+            limit=candidate_k,
+            with_payload=True,
+        )
+        points = res.points
+    else:
+        sparse_vec = _build_sparse(query_text)
+        res = client.query_points(
+            collection_name=collection_name,
+            prefetch=[
+                Prefetch(query=dense_vec, using="dense", limit=candidate_k, filter=q_filter),
+                Prefetch(query=sparse_vec, using="sparse", limit=candidate_k, filter=q_filter),
+            ],
+            query=FusionQuery(fusion=Fusion.RRF),
+            limit=candidate_k,
+            with_payload=True,
+        )
+        points = res.points
+
+    # Attach labels from IndexLog and apply label post-filter if requested
+    repo = IndexLogRepository(base_config.get_db_manager())
+    logs_cache = {}
+    hits = []
+    required_labels = set(f.labels) if (f and f.labels) else set()
+
+    for pt in points:
+        pt_payload = pt.payload or {}
+        meta = pt_payload.get("metadata", {}) or {}
+        doc_id = meta.get("log_index_id") or meta.get("doc_id")
+        if doc_id and doc_id not in logs_cache:
+            logs_cache[doc_id] = repo.find_by_id(doc_id)
+        log_row = logs_cache.get(doc_id)
+        doc_labels = _parse_labels(getattr(log_row, "labels", None)) if log_row else []
+        if required_labels and not required_labels.issubset(set(doc_labels)):
+            continue
+        vec_score = float(getattr(pt, "score", 0.0) or 0.0)
+        hits.append({
+            "chunk_id": meta.get("chunk_id") or str(pt.id),
+            "doc_id": doc_id,
+            "source": meta.get("source", ""),
+            "source_type": meta.get("source_type", ""),
+            "content": pt_payload.get("page_content", ""),
+            "labels": doc_labels,
+            "vector_score": vec_score,
+            "rerank_score": None,
+            "score": vec_score,
+            "metadata": meta,
+        })
+
+    if payload.rerank and hits:
+        try:
+            reranker = base_config.get_model("rerank")
+            pairs = [[query_text, h["content"]] for h in hits]
+            scores = reranker.compute_score(pairs)
+            if isinstance(scores, (int, float)):
+                scores = [scores]
+            for h, r_score in zip(hits, scores):
+                h["rerank_score"] = float(r_score)
+                h["score"] = float(r_score)
+            hits.sort(key=lambda x: x["score"], reverse=True)
+        except Exception as rerank_err:
+            logger.warning(f"Rerank skipped in /embedding/search: {rerank_err}")
+
+    if payload.min_score > 0:
+        hits = [h for h in hits if h["score"] >= payload.min_score]
+
+    hits = hits[:top_k]
+    if not payload.explain:
+        for h in hits:
+            h.pop("vector_score", None)
+            h.pop("rerank_score", None)
+
+    return {
+        "query": query_text,
+        "mode": mode,
+        "rerank": payload.rerank,
+        "total_hits": len(hits),
+        "timing_ms": round((time.perf_counter() - started) * 1000, 2),
+        "hits": hits,
+    }

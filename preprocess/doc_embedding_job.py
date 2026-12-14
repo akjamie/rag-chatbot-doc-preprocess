@@ -160,6 +160,7 @@ class DocEmbeddingJob:
                     log.modified_at = datetime.now(UTC)
                     log.error_message = None
                     self.index_log_helper.save(log)
+                    self._record_event("INGEST_COMPLETED", f"Document indexed successfully: {log.source}", level="INFO", log_id=log.id, source=log.source, actor=log.modified_by)
                     self.logger.info(f"Document processed: {log.source_type}:{log.source}")
                 except Exception as e:
                     self.logger.error(f"Error processing document: {log.source} - {str(e)}, stack: {traceback.format_exc()}")
@@ -168,9 +169,24 @@ class DocEmbeddingJob:
                     log.error_message = str(e)
                     log.modified_at = datetime.now(UTC)
                     self.index_log_helper.save(log)
+                    self._record_event("INGEST_FAILED", str(e), level="ERROR", log_id=log.id, source=log.source, actor=log.modified_by)
         finally:
             self.distributed_lock_helper.release_lock("process_pending_documents")
         self.logger.info("Finished processing pending documents")
+
+    def _record_event(self, event_type: str, message: str, level: str = "INFO", log_id: str = None, source: str = None, actor: str = None):
+        try:
+            from preprocess.index_log.repositories import IndexEventRepository
+            IndexEventRepository(self.config.get_db_manager()).record_event(
+                event_type=event_type,
+                message=message,
+                level=level,
+                log_id=log_id,
+                source=source,
+                actor=actor,
+            )
+        except Exception as ev_err:
+            self.logger.warning(f"Failed to record KB event {event_type}: {ev_err}")
 
     def scan_input_directory(self):
         """Scan archive directory for new documents to process"""
@@ -411,6 +427,7 @@ class DocEmbeddingJob:
                 log.status = Status.QUARANTINED
                 log.error_message = "; ".join(gate_result.reasons)
                 self.index_log_helper.save(log)
+                self._record_event("INGEST_QUARANTINED", log.error_message, level="WARNING", log_id=log.id, source=log.source, actor=log.modified_by)
                 self.logger.warning(f"Document quarantined ({log.source}): {log.error_message}")
                 return
 

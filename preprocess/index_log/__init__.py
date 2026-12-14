@@ -63,3 +63,16 @@ class IndexLog(Base):
         UniqueConstraint('source', 'source_type', name='uix_source_source_type'),
         UniqueConstraint('checksum', name='uix_checksum'),
     )
+
+
+class IndexEvent(Base):
+    __tablename__ = 'index_events'
+
+    id = Column(String(255), primary_key=True)
+    log_id = Column(String(255), nullable=True, index=True)
+    source = Column(String(1024), nullable=True)
+    event_type = Column(String(64), nullable=False, index=True)
+    level = Column(String(16), nullable=False, default='INFO', index=True)
+    message = Column(Text, nullable=False)
+    actor = Column(String(128), nullable=True)
+    created_at = Column(DateTime, nullable=False, index=True)

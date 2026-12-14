@@ -6,7 +6,7 @@ from sqlalchemy.sql import select
 from sqlalchemy.exc import SQLAlchemyError, DatabaseError
 
 from config.database.repository import BaseRepository
-from preprocess.index_log import IndexLog, Status
+from preprocess.index_log import IndexLog, IndexEvent, Status
 from utils.id_util import get_id
 
 
@@ -296,5 +296,114 @@ class IndexLogRepository(BaseRepository[IndexLog]):
             except SQLAlchemyError as e:
                 self.logger.error(f'Error while finding all index logs: {str(e)}')
                 raise DatabaseError(f"Database error: {str(e)}")
+
+
+class IndexEventRepository:
+    """Repository for structured KB ingestion/governance events with 30-day retention."""
+
+    DEFAULT_RETENTION_DAYS = 30
+
+    def __init__(self, db_manager):
+        self.db_manager = db_manager
+        engine = getattr(db_manager, "engine", None)
+        if engine is not None:
+            IndexEvent.__table__.create(bind=engine, checkfirst=True)
+
+    def prune_expired(self, retention_days: int = DEFAULT_RETENTION_DAYS) -> int:
+        cutoff = datetime.now(UTC) - timedelta(days=retention_days)
+        with self.db_manager.session() as session:
+            deleted = (
+                session.query(IndexEvent)
+                .filter(IndexEvent.created_at < cutoff)
+                .delete(synchronize_session=False)
+            )
+            return int(deleted or 0)
+
+    def record_event(
+        self,
+        event_type: str,
+        message: str,
+        level: str = "INFO",
+        log_id: Optional[str] = None,
+        source: Optional[str] = None,
+        actor: Optional[str] = None,
+    ) -> IndexEvent:
+        now = datetime.now(UTC)
+        cutoff = now - timedelta(days=self.DEFAULT_RETENTION_DAYS)
+        event = IndexEvent(
+            id=get_id(),
+            log_id=log_id,
+            source=source,
+            event_type=event_type,
+            level=level.upper(),
+            message=message,
+            actor=actor,
+            created_at=now,
+        )
+        with self.db_manager.session() as session:
+            session.query(IndexEvent).filter(IndexEvent.created_at < cutoff).delete(
+                synchronize_session=False
+            )
+            session.add(event)
+            session.flush()
+            return IndexEvent(
+                id=event.id,
+                log_id=event.log_id,
+                source=event.source,
+                event_type=event.event_type,
+                level=event.level,
+                message=event.message,
+                actor=event.actor,
+                created_at=event.created_at,
+            )
+
+    def list_events(
+        self,
+        page: int = 1,
+        page_size: int = 20,
+        log_id: Optional[str] = None,
+        level: Optional[str] = None,
+        event_type: Optional[str] = None,
+        days: int = DEFAULT_RETENTION_DAYS,
+    ) -> Tuple[List[IndexEvent], int]:
+        cutoff = datetime.now(UTC) - timedelta(days=max(1, min(days, self.DEFAULT_RETENTION_DAYS)))
+        with self.db_manager.session() as session:
+            query = session.query(IndexEvent).filter(IndexEvent.created_at >= cutoff)
+            count_query = session.query(func.count(IndexEvent.id)).filter(
+                IndexEvent.created_at >= cutoff
+            )
+            if log_id:
+                query = query.filter(IndexEvent.log_id == log_id)
+                count_query = count_query.filter(IndexEvent.log_id == log_id)
+            if level:
+                lvl = level.upper()
+                query = query.filter(IndexEvent.level == lvl)
+                count_query = count_query.filter(IndexEvent.level == lvl)
+            if event_type:
+                query = query.filter(IndexEvent.event_type == event_type)
+                count_query = count_query.filter(IndexEvent.event_type == event_type)
+
+            total = int(count_query.scalar() or 0)
+            offset = (page - 1) * page_size
+            rows = (
+                query.order_by(IndexEvent.created_at.desc())
+                .offset(offset)
+                .limit(page_size)
+                .all()
+            )
+            detached = [
+                IndexEvent(
+                    id=r.id,
+                    log_id=r.log_id,
+                    source=r.source,
+                    event_type=r.event_type,
+                    level=r.level,
+                    message=r.message,
+                    actor=r.actor,
+                    created_at=r.created_at,
+                )
+                for r in rows
+            ]
+            return detached, total
 
 
