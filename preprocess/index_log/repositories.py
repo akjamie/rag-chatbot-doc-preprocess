@@ -21,6 +21,7 @@ _INDEX_LOG_EXTRA_COLUMNS = {
     "supersedes": "VARCHAR(255)",
     "acl_groups": "TEXT",
     "refresh_cron": "VARCHAR(64)",
+    "labels": "TEXT",
 }
 
 
@@ -170,6 +171,7 @@ class IndexLogRepository(BaseRepository[IndexLog]):
             supersedes=db_obj.supersedes,
             acl_groups=db_obj.acl_groups,
             refresh_cron=getattr(db_obj, "refresh_cron", None),
+            labels=getattr(db_obj, "labels", None),
         )
 
     def find_all_with_count(self, page: int = 1, page_size: int = 10, filters: dict = None) -> Tuple[List[IndexLog], int]:

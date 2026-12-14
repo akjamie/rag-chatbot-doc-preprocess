@@ -75,6 +75,7 @@ class IndexLogResponse(BaseModel):
     supersedes: Optional[str] = None
     acl_groups: Optional[str] = None
     refresh_cron: Optional[str] = None
+    labels: List[str] = []
 
 
 class DocumentMetadataUpdate(BaseModel):
@@ -82,6 +83,19 @@ class DocumentMetadataUpdate(BaseModel):
     sensitivity: Optional[str] = None
     tier: Optional[int] = None
     refresh_cron: Optional[str] = None
+    labels: Optional[List[str]] = None
+
+
+def _parse_labels(raw: Optional[str]) -> List[str]:
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, list):
+            return [str(x).strip() for x in parsed if str(x).strip()]
+    except Exception:
+        pass
+    return [x.strip() for x in str(raw).split(",") if x.strip()]
 
 
 class TextContent(BaseModel):
@@ -195,6 +209,7 @@ def list_documents(
                 supersedes=log.supersedes,
                 acl_groups=log.acl_groups,
                 refresh_cron=getattr(log, "refresh_cron", None),
+                labels=_parse_labels(getattr(log, "labels", None)),
             ) for log in logs
         ]
 
@@ -499,6 +514,9 @@ def update_document_metadata(
                 detail="Cron refresh is only supported for web_page and confluence sources."
             )
         existing.refresh_cron = cron_val or None
+    if payload.labels is not None:
+        cleaned_labels = [str(x).strip() for x in payload.labels if str(x).strip()]
+        existing.labels = json.dumps(cleaned_labels)
     existing.modified_at = datetime.now(UTC)
     existing.modified_by = x_user_id
     saved = repo.save(existing)
@@ -522,4 +540,5 @@ def update_document_metadata(
         supersedes=saved.supersedes,
         acl_groups=saved.acl_groups,
         refresh_cron=getattr(saved, "refresh_cron", None),
+        labels=_parse_labels(getattr(saved, "labels", None)),
     )

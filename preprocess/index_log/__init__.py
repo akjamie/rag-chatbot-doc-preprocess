@@ -57,6 +57,7 @@ class IndexLog(Base):
     supersedes = Column(String(255), nullable=True)
     acl_groups = Column(Text, nullable=True)
     refresh_cron = Column(String(64), nullable=True)
+    labels = Column(Text, nullable=True)
 
     __table_args__ = (
         UniqueConstraint('source', 'source_type', name='uix_source_source_type'),
