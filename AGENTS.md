@@ -22,15 +22,15 @@ Need orientation? `asdlc status <ID>` (where am I / next command) and `asdlc doc
 ## System status (from the knowledge graph, generated - do not hand-edit)
 
 God nodes (most connected):
-  1. CommonConfig - 48 edges
+  1. CommonConfig - 52 edges
   2. IndexLog - 33 edges
-  3. IndexLogRepository - 30 edges
+  3. IndexLogRepository - 33 edges
   4. DocumentLoader - 30 edges
-  5. IndexLogHelper - 28 edges
-  6. DocEmbeddingJob - 24 edges
+  5. IndexLogHelper - 29 edges
+  6. DocEmbeddingJob - 28 edges
   7. ConfluenceLoader - 20 edges
-  8. ShadowCollectionManager - 19 edges
-  9. SourceType - 19 edges
+  8. SourceType - 19 edges
+  9. ShadowCollectionManager - 19 edges
   10. DocEmbeddingsProcessor - 18 edges
 
 _Architectural hubs = the most-connected modules. Run `asdlc new <change>`
