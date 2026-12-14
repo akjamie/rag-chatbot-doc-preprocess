@@ -719,6 +719,19 @@ def search_knowledge_base(payload: SearchRequest):
     client = vector_store.client
     collection_name = vector_store.collection_name
 
+    # Inspect collection vector schema (named dense/sparse vs unnamed single dense vector)
+    has_named_dense = False
+    has_named_sparse = False
+    try:
+        col_info = client.get_collection(collection_name)
+        params = getattr(getattr(col_info, "config", None), "params", None)
+        vectors_cfg = getattr(params, "vectors", None)
+        sparse_cfg = getattr(params, "sparse_vectors", None)
+        has_named_dense = isinstance(vectors_cfg, dict) and "dense" in vectors_cfg
+        has_named_sparse = isinstance(sparse_cfg, dict) and "sparse" in sparse_cfg
+    except Exception:
+        pass
+
     def _build_sparse(text_val: str) -> SparseVector:
         tokens = [t for t in re.findall(r"\w+", text_val.lower()) if t]
         counts = Counter(tokens)
@@ -729,35 +742,42 @@ def search_knowledge_base(payload: SearchRequest):
             values.append(float(cnt))
         return SparseVector(indices=indices, values=values)
 
+    def _lexical_score(q_tokens: List[str], content: str) -> float:
+        if not q_tokens or not content:
+            return 0.0
+        c_lower = content.lower()
+        matches = sum(1 for tok in q_tokens if tok in c_lower)
+        return matches / len(q_tokens)
+
     dense_vec = None
-    if mode in {"semantic", "hybrid"}:
+    if mode in {"semantic", "hybrid"} or not has_named_sparse:
         embedder = base_config.get_model("embedding")
         dense_vec = embedder.embed_query(query_text)
 
     if mode == "semantic":
-        res = client.query_points(
-            collection_name=collection_name,
-            query=dense_vec,
-            using="dense",
-            query_filter=q_filter,
-            limit=candidate_k,
-            with_payload=True,
-        )
-        points = res.points
-    elif mode == "sparse":
+        q_kwargs = {
+            "collection_name": collection_name,
+            "query": dense_vec,
+            "query_filter": q_filter,
+            "limit": candidate_k,
+            "with_payload": True,
+        }
+        if has_named_dense:
+            q_kwargs["using"] = "dense"
+        points = client.query_points(**q_kwargs).points
+    elif mode == "sparse" and has_named_sparse:
         sparse_vec = _build_sparse(query_text)
-        res = client.query_points(
+        points = client.query_points(
             collection_name=collection_name,
             query=sparse_vec,
             using="sparse",
             query_filter=q_filter,
             limit=candidate_k,
             with_payload=True,
-        )
-        points = res.points
-    else:
+        ).points
+    elif mode == "hybrid" and has_named_dense and has_named_sparse:
         sparse_vec = _build_sparse(query_text)
-        res = client.query_points(
+        points = client.query_points(
             collection_name=collection_name,
             prefetch=[
                 Prefetch(query=dense_vec, using="dense", limit=candidate_k, filter=q_filter),
@@ -766,8 +786,33 @@ def search_knowledge_base(payload: SearchRequest):
             query=FusionQuery(fusion=Fusion.RRF),
             limit=candidate_k,
             with_payload=True,
-        )
-        points = res.points
+        ).points
+    else:
+        # Unnamed dense collection fallback: query dense + blend/rank with lexical token overlap
+        q_kwargs = {
+            "collection_name": collection_name,
+            "query": dense_vec,
+            "query_filter": q_filter,
+            "limit": max(candidate_k * 2, 20),
+            "with_payload": True,
+        }
+        if has_named_dense:
+            q_kwargs["using"] = "dense"
+        points = client.query_points(**q_kwargs).points
+        q_tokens = [t for t in re.findall(r"\w+", query_text.lower()) if t]
+        if mode == "sparse":
+            for pt in points:
+                content = (pt.payload or {}).get("page_content", "")
+                pt.score = _lexical_score(q_tokens, content)
+            points = [pt for pt in points if (pt.score or 0) > 0]
+            points.sort(key=lambda p: p.score or 0.0, reverse=True)
+        elif mode == "hybrid":
+            for pt in points:
+                content = (pt.payload or {}).get("page_content", "")
+                lex = _lexical_score(q_tokens, content)
+                pt.score = 0.7 * float(pt.score or 0.0) + 0.3 * lex
+            points.sort(key=lambda p: p.score or 0.0, reverse=True)
+        points = points[:candidate_k]
 
     # Attach labels from IndexLog and apply label post-filter if requested
     repo = IndexLogRepository(base_config.get_db_manager())
