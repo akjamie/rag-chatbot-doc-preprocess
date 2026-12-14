@@ -3,7 +3,8 @@ from enum import Enum
 import json
 
 import dotenv
-from fastapi import APIRouter, HTTPException, Query, Header, UploadFile, File, Form
+from fastapi import APIRouter, Depends, HTTPException, Query, Header, UploadFile, File, Form
+from api.auth import get_current_user, require_admin
 from pydantic import BaseModel
 from typing import Optional, List
 from datetime import datetime
@@ -170,7 +171,7 @@ class PaginatedIndexLogResponse(BaseModel):
     total_pages: int
 
 
-@router.post("/docs", response_model=EmbeddingResponse)
+@router.post("/docs", response_model=EmbeddingResponse, dependencies=[Depends(require_admin)])
 def add_document(
         request: EmbeddingRequest,
         x_user_id: str = Header(...)
@@ -189,7 +190,7 @@ def add_document(
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@router.get("/docs/{log_id}")
+@router.get("/docs/{log_id}", dependencies=[Depends(get_current_user)])
 def get_document_by_id(log_id: str):
     try:
         doc_processor = DocEmbeddingsProcessor(base_config.get_model("embedding"), base_config.get_vector_store(),
@@ -200,7 +201,7 @@ def get_document_by_id(log_id: str):
         raise HTTPException(status_code=404, detail=str(e))
 
 
-@router.get("/docs", response_model=PaginatedIndexLogResponse)
+@router.get("/docs", response_model=PaginatedIndexLogResponse, dependencies=[Depends(get_current_user)])
 def list_documents(
     page: int = Query(1, gt=0),
     page_size: int = Query(10, gt=0),
@@ -310,7 +311,7 @@ def sanitize_filename(filename: str) -> str:
     return filename
 
 
-@router.post("/docs/upload", response_model=EmbeddingResponse)
+@router.post("/docs/upload", response_model=EmbeddingResponse, dependencies=[Depends(require_admin)])
 async def upload_document(
     category: DocumentCategory = Form(...),
     file: Optional[UploadFile] = None,
@@ -465,7 +466,7 @@ async def upload_document(
 
 
 
-@router.delete("/docs/{log_id}")
+@router.delete("/docs/{log_id}", dependencies=[Depends(require_admin)])
 def delete_document(
     log_id: str,
     x_user_id: str = Header(...)
@@ -498,7 +499,7 @@ def delete_document(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/docs/{log_id}/chunks", response_model=ChunkListResponse)
+@router.get("/docs/{log_id}/chunks", response_model=ChunkListResponse, dependencies=[Depends(get_current_user)])
 def get_document_chunks(
     log_id: str,
     page: int = Query(1, gt=0),
@@ -535,7 +536,7 @@ def get_document_chunks(
         )
 
 
-@router.post("/docs/{log_id}/refresh")
+@router.post("/docs/{log_id}/refresh", dependencies=[Depends(require_admin)])
 def refresh_document(
     log_id: str,
     x_user_id: str = Header(default="admin")
@@ -547,6 +548,19 @@ def refresh_document(
     existing = repo.find_by_id(log_id)
     if not existing:
         raise HTTPException(status_code=404, detail=f"Document with id {log_id} not found")
+    # Purge stale Qdrant points for this document before re-indexing
+    try:
+        vs = base_config.get_vector_store()
+        if hasattr(vs, "client") and hasattr(vs, "collection_name"):
+            from qdrant_client.http.models import Filter, FieldCondition, MatchValue
+            vs.client.delete(
+                collection_name=vs.collection_name,
+                points_selector=Filter(
+                    must=[FieldCondition(key="metadata.log_index_id", match=MatchValue(value=log_id))]
+                ),
+            )
+    except Exception as purge_err:
+        logger.warning(f"Failed to purge old Qdrant points on refresh for {log_id}: {purge_err}")
     existing.status = Status.PENDING.value
     existing.modified_at = datetime.now(UTC)
     existing.modified_by = x_user_id
@@ -563,7 +577,7 @@ def refresh_document(
     return {"message": f"Document {log_id} queued for refresh", "id": log_id, "status": existing.status}
 
 
-@router.patch("/docs/{log_id}/metadata", response_model=IndexLogResponse)
+@router.patch("/docs/{log_id}/metadata", response_model=IndexLogResponse, dependencies=[Depends(require_admin)])
 def update_document_metadata(
     log_id: str,
     payload: DocumentMetadataUpdate,
@@ -627,7 +641,7 @@ def update_document_metadata(
     )
 
 
-@router.get("/events", response_model=PaginatedEventsResponse)
+@router.get("/events", response_model=PaginatedEventsResponse, dependencies=[Depends(get_current_user)])
 def list_events(
     page: int = Query(1, gt=0),
     page_size: int = Query(20, gt=0, le=100),
@@ -667,7 +681,7 @@ def list_events(
     )
 
 
-@router.post("/search")
+@router.post("/search", dependencies=[Depends(get_current_user)])
 def search_knowledge_base(payload: SearchRequest):
     """Read-only KB retrieval endpoint supporting hybrid, semantic, sparse, rerank, and label filters."""
     import time
@@ -733,6 +747,18 @@ def search_knowledge_base(payload: SearchRequest):
         pass
 
     def _build_sparse(text_val: str) -> SparseVector:
+        if has_named_sparse:
+            try:
+                from preprocess.store.hybrid_indexer import BGEM3HybridEncoder
+                global _HYBRID_ENCODER
+                if "_HYBRID_ENCODER" not in globals() or _HYBRID_ENCODER is None:
+                    _HYBRID_ENCODER = BGEM3HybridEncoder()
+                encoded = _HYBRID_ENCODER.encode_chunks([text_val])
+                if encoded and encoded[0].get("sparse"):
+                    sp = encoded[0]["sparse"]
+                    return SparseVector(indices=sp["indices"], values=sp["values"])
+            except Exception as enc_err:
+                logger.warning(f"BGEM3HybridEncoder sparse fallback: {enc_err}")
         tokens = [t for t in re.findall(r"\w+", text_val.lower()) if t]
         counts = Counter(tokens)
         indices, values = [], []

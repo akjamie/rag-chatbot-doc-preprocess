@@ -1,0 +1,7 @@
+# Acme Inference & Reranking Notes (E2E Fixture 2)
+
+## Embedding & Reranker Stack
+The retrieval pipeline uses **BAAI/bge-m3** for dense vector embeddings stored in Qdrant collection `rag_docs_bge_m3`, paired with **BAAI/bge-reranker-v2-m3** for cross-encoder reranking.
+
+## Local Router
+The Laya System 1 pre-filter runs in **shadow mode** (`mode: shadow`) with **qwen3.8-flash** serving production routing and generation.

@@ -12,20 +12,20 @@ This skill opens a **Spec PR** (Stage 3) or an **Implementation PR** (Stage 6.5)
 ## Command
 
 ```powershell
-asdlc pr <CHANGE_ID> <targetBranch>
+asdlc pr <CHANGE_ID> [targetBranch]
 ```
 
-- `<targetBranch>`: Target branch to merge into (e.g. `main`, `develop`, `release/*`). Required.
-- Zero manual flags: `asdlc pr` automatically detects whether to open a Spec PR or an Implementation PR.
+- `[targetBranch]`: Target branch to merge into (e.g. `main`, `master`, `develop`). Optional — defaults to `.openspec.yaml`'s `targetBranch` or the repository's default branch (`resolveDefaultBranch`).
+- Zero manual flags: `asdlc pr` automatically detects whether to open a Spec PR (Track A) or an Implementation / Single PR (Track A/B).
 
 ---
 
-## Dual-PR Lifecycle & Pre-flight Gates
+## Two-Track Lifecycle & Pre-flight Gates
 
-| PR Type | Phase & Moment | Pre-Flight Guard | Auto Labels | Review Automation Trigger |
+| PR Type | Track & Moment | Pre-Flight Guard | Auto Labels | Review Automation Trigger |
 | :--- | :--- | :--- | :--- | :--- |
-| **Spec PR** | Stage 3 (After drafting proposal & specs) | **`asdlc lint <ID>`**<br>(0 blocking BDD/AC issues) | `asdlc:spec-review`<br>`spec` | Runs `asdlc lint` + routes to **Independent Spec AI Review** (`asdlc-spec-review`) |
-| **Impl PR** | Stage 6.5 (After TDD apply & tasks complete) | **`asdlc verify <ID>`**<br>(12 deterministic gates pass) | `asdlc:impl-review`<br>`impl` | Runs `asdlc verify` + routes to **Independent Impl AI Review** (`asdlc-impl-review`) |
+| **Spec PR** | **Track A** Stage 3 (L2/L3/`spec-first` after drafting proposal & specs) | **`asdlc lint <ID>`**<br>(0 blocking BDD/AC issues) | `asdlc:spec-review`<br>`spec` | Runs `asdlc lint` + routes to **Independent Spec AI Review** (`asdlc-spec-review`) |
+| **Impl / Single PR** | **Track A** Stage 6.5 or **Track B** (L0/L1 Single-PR after TDD & tasks complete) | **`asdlc verify <ID>`**<br>(all verification gates pass) | `asdlc:impl-review`<br>`impl` | Runs `asdlc verify` + routes to **Independent Impl AI Review** (`asdlc-impl-review`) |
 
 ---
 
@@ -37,13 +37,16 @@ asdlc pr <CHANGE_ID> <targetBranch>
      - `.openspec.yaml` has `status: ready_for_impl` or a locked `specSha`.
      - Spec intent commit is already merged on `<targetBranch>`.
      - Branch name starts with `impl/`.
+     - Single-PR change (`L0`/`L1` under `supervised`/`auto`) with source code changes outside `openspec/changes/<slug>/`.
      - Source code changes exist outside `openspec/changes/<slug>/` and tasks in `tasks.md` are marked complete.
    - **Detected as Spec PR (`spec`) otherwise**:
      - Spec artifacts (`proposal.md`, `specs/**`) are in drafting/review stage before approval.
 
-2. **Pre-flight Quality Gate**:
+2. **Pre-flight Quality Gate & Subagent Empirical Pre-Flight (Single Owner)**:
    - **Spec PR**: runs `asdlc lint <ID>`. Fails fast if any blocking BDD or acceptance criteria findings exist.
-   - **Impl PR**: runs `asdlc verify <ID>`. Fails fast if any of the 12 verification checks fail.
+   - **Impl PR**:
+     - **Subagent Pre-Flight** (skip for `L0` docs-only changes, if already run on this exact tree in the current session, or silently if the host has no subagents): spawn **1 fresh-context subagent** fed **only** `proposal.md`, `specs/**/spec.md`, base `REVIEW.md`, `git diff <targetBranch>`, and untracked new files from `git status --porcelain -uall` (no author chat history). Any empirical boundary probes MUST run in a scratch/temp directory (`os.tmpdir()`) with **zero writes to the repository worktree**. Fix any blocking defect locally before pushing (strictly advisory; never feeds or exempts remote PR review).
+     - Runs `asdlc verify <ID>` (including `test-fidelity`, `spec-symbol-grounding`, and `scope-creep-guard`). Fails fast if any verification checks fail — resolve locally before pushing.
 
 3. **Title & Body Extraction**:
    - **Spec PR**: derives clean title (`spec(<slug>): <title>`) and embeds proposal intent.

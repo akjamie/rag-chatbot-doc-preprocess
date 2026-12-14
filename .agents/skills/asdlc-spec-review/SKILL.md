@@ -1,8 +1,9 @@
 ---
 name: asdlc-spec-review
-description: "Independent AI Spec Review (Stage 3): evaluate a spec PR or local change for completeness, ambiguity, contradiction, testability, and security before human TL approval. Accepts a GitHub PR URL or local CHANGE_ID."
+description: "Independent AI Spec & Architecture Review (Stage 3). Evaluates a spec PR, RFC, design doc, proposal.md, or OpenSpec change for completeness, ambiguity, contradiction, testability, and security before human TL approval. Triggers on 'review spec', 'review proposal', 'spec review', or Spec PRs carrying the 'asdlc:spec-review' label. Accepts a GitHub PR URL or local CHANGE_ID."
 aliases:
   - spec-review
+  - proposal-review
 ---
 
 # /asdlc:spec-review — Independent Spec Review Agent
@@ -16,15 +17,19 @@ It applies the **Player ≠ Referee** principle: the reviewing agent MUST NOT be
 > **Scope**: Reviews *intent* — BDD quality, logical consistency, architectural soundness, AC testability.
 > Does NOT re-run `asdlc lint` (deterministic structural checks are already gated by `asdlc pr`).
 > Does NOT review implementation code — that is `asdlc-impl-review`.
-> Output can be posted as a PR comment or reported locally.
+>
+> **Output Routing Contract (PR vs. Local)**:
+> - **PR Mode** (invoked with a PR URL, PR number, or via CI PR trigger): **Post the review comment directly to the PR** via `gh pr comment` — **NEVER pause to ask the user whether to post comments**.
+> - **Local Mode** (invoked with `<CHANGE_ID>` only, no PR context): **Print the formatted review report directly** in your response; do NOT run `gh pr comment`.
 
 ---
 
 ## Invocation & Triggers
 
 This skill can be invoked:
-1. **Locally by an independent agent**: `/asdlc:spec-review <CHANGE_ID>`
-2. **Automatically on PRs** carrying the `asdlc:spec-review` label via PR automation workflows:
+1. **Interactive Prompt**: Whenever the user asks to "review spec", "review proposal", "review design", "review RFC", or provides a Spec PR URL.
+2. **Locally by an independent agent**: `/asdlc:spec-review <CHANGE_ID>`
+3. **Automatically on PRs** carrying the `asdlc:spec-review` label via PR automation workflows:
 
 ```yaml
 # GitHub Actions / PR Automation example
@@ -47,16 +52,18 @@ This skill can be invoked:
 Run the following commands to collect everything needed for review:
 
 ```bash
-# List changed files
-gh pr view $PR_NUMBER --repo $REPO --json title,body,baseRefName,headRefName,files
+# List changed files and fetch prior review history (comments + formal reviews)
+gh pr view $PR_NUMBER --repo $REPO --json title,body,baseRefName,headRefName,headRefOid,comments,reviews,files
 
 # Read the full spec diff
 gh pr diff $PR_NUMBER --repo $REPO
 ```
 
-Extract from the PR body:
+Extract from the PR body, comments, and reviews:
 - `CHANGE_ID` from the `**Change ID**:` field
 - The proposal summary from the PR body itself
+- `<round>`: Inspect **both** `comments` and `reviews` for `<!-- asdlc:review-round:(\d+) -->` anchors (falling back to counting `## 🤖 AI Spec Review` entries if missing); set `<round> = maxRound + 1` (1 if none).
+- `lastReviewedSha`: From `> **Commit SHA**:` in the most recent AI Spec Review across `comments` and `reviews`. If `lastReviewedSha == headRefOid`, do NOT post a duplicate review on the same commit.
 
 > [!NOTE]
 > Read **all** changed files in the diff before forming any finding. Partial context produces false positives.
@@ -121,9 +128,11 @@ Classify each finding:
 
 ---
 
-### Step 5: Post PR Comment
+### Step 5: Deliver Review (Post PR Comment or Print Locally)
 
-Compose the review as markdown and post it as a PR comment using the GitHub API:
+Compose the review using the markdown format below, then deliver it according to the invocation mode:
+
+- **If reviewing a PR** (PR URL, PR number, or CI PR trigger): **Post the comment directly** without asking the user for confirmation:
 
 ```bash
 gh pr comment $PR_NUMBER --repo $REPO --body "$(cat <<'EOF'
@@ -132,12 +141,16 @@ EOF
 )"
 ```
 
-Format the comment body strictly as:
+- **If reviewing locally** (`<CHANGE_ID>` only, no PR): **Print the formatted review markdown directly** in your response and skip `gh pr comment` and Step 6.
+
+Format the comment body strictly as (keeping the hidden `<!-- asdlc:review-round:<round> -->` anchor on line 1 for deterministic round tracking):
 
 ~~~markdown
+<!-- asdlc:review-round:<round> -->
 ## 🤖 AI Spec Review — `<CHANGE_ID>`
 
 > **Reviewer**: AI Independent Spec Reviewer (`asdlc-spec-review`)
+> **Commit SHA**: <headRefOid>
 > **Verdict**: ✅ APPROVE | 🔴 NEEDS_REVISION
 
 ### Dimension Scores

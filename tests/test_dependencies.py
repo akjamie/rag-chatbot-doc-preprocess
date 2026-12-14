@@ -24,7 +24,7 @@ def test_requirements_file_specifications():
         "langchain-core": "==1.7.6",
         "langchain-community": "==0.4.2",
         "langgraph": "==1.2.20",
-        "langchain-huggingface": "==1.2.3",
+        "langchain-huggingface": "==1.3.0",
         "langchain-qdrant": "==1.1.0",
         "langchain-google-genai": "==4.4.3",
         "langchain-ollama": "==1.1.0",

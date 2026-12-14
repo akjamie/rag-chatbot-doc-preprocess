@@ -1,0 +1,7 @@
+# Acme Cloud Refund & SLA Policy (E2E Fixture)
+
+## Refund Window
+Customers on the Acme Pro Plan are eligible for a full 100% refund within **14 calendar days** of initial purchase, provided total API token usage is below **50,000 tokens**.
+
+## SLA Credits
+If monthly uptime drops below **99.95%**, affected workspaces automatically receive a **15% service credit** on the next billing cycle.

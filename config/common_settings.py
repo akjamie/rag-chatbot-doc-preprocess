@@ -132,8 +132,19 @@ class CommonConfig:
         elif type == "chatllm":
             return self._get_chatllm_model()
 
+        elif type == "rerank":
+            return self._get_rerank_model()
+
         else:
             raise ValueError("Invalid model type")
+
+    def _get_rerank_model(self):
+        if getattr(self, "_rerank_model", None) is None:
+            from FlagEmbedding import FlagReranker
+            rerank_cfg = self.config["app"]["models"].get("rerank", {})
+            model_name = rerank_cfg.get("model", "BAAI/bge-reranker-v2-m3")
+            self._rerank_model = FlagReranker(model_name, use_fp16=False)
+        return self._rerank_model
 
     def get_embedding_config(self, key: str = None, default_value: Any = None) -> Any:
         self.logger.debug(f"Embedding config: {self.config['app']['embedding']}")
@@ -167,6 +178,7 @@ class CommonConfig:
             "graph_store": {
                 "enabled": self.config["app"]['embedding']["graph_store"].get("enabled", False),
             },
+            "hybrid_indexing": self.config["app"]["embedding"].get("hybrid_indexing", {"enabled": False}),
         }
 
         if key is None:
@@ -196,14 +208,28 @@ class CommonConfig:
         """Get vector store"""
         self.logger.debug("Get vector store.")
         self.check_config(self.config, ["app", "embedding", "vector_store"], "app vector_store is not found.")
-        vector_store_type = self.config["app"]["embedding"]["vector_store"].get("type")
+        vector_store_cfg = self.config["app"]["embedding"]["vector_store"]
+        vector_store_type = vector_store_cfg.get("type")
+        collection_name = vector_store_cfg.get("collection_name", "rag_docs")
 
         if vector_store_type == "qdrant":
             from langchain_qdrant import QdrantVectorStore
+            from qdrant_client import QdrantClient
+            hybrid_enabled = bool(self.get_embedding_config("hybrid_indexing.enabled", False))
+            if hybrid_enabled:
+                from preprocess.store.hybrid_indexer import ensure_hybrid_collection
+                client = QdrantClient(url=os.environ["QDRANT_URL"], api_key=os.environ["QDRANT_API_KEY"])
+                ensure_hybrid_collection(client, collection_name)
+                return QdrantVectorStore(
+                    client=client,
+                    collection_name=collection_name,
+                    embedding=self.get_model("embedding"),
+                    vector_name="dense",
+                )
             return QdrantVectorStore.from_documents(
                 documents=[],
                 embedding=self.get_model("embedding"),
-                collection_name="rag_docs",
+                collection_name=collection_name,
                 url=os.environ["QDRANT_URL"],
                 api_key=os.environ["QDRANT_API_KEY"],
             )
@@ -211,7 +237,7 @@ class CommonConfig:
         elif vector_store_type == "redis":
             from langchain_redis import RedisConfig, RedisVectorStore
             config = RedisConfig(
-                index_name="rag_docs",
+                index_name=collection_name,
                 redis_url=os.environ["REDIS_URL"],
                 distance_metric="COSINE",  # Options: COSINE, L2, IP
             )
@@ -221,7 +247,7 @@ class CommonConfig:
             from langchain_postgres import PGVector
             return PGVector(
                 embeddings=self.get_model("embedding"),
-                collection_name="rag_docs",
+                collection_name=collection_name,
                 connection=os.environ["POSTGRES_URI"],
                 use_jsonb=True,
             )

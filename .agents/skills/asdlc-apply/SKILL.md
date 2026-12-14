@@ -22,7 +22,7 @@ This skill executes **Stage 5 (Apply)** of the Agentic SDLC. It enforces strict 
 Before editing any implementation or test code, run the apply guard:
 
 ```powershell
-asdlc apply <CHANGE_ID> [--auto-pr] [--target-branch <ref>]
+asdlc apply <CHANGE_ID> [--auto-pr] [--target-branch <ref>] --agent
 ```
 
 `asdlc apply` deterministically verifies Git-anchored preconditions:
@@ -36,14 +36,19 @@ asdlc apply <CHANGE_ID> [--auto-pr] [--target-branch <ref>]
 - If `asdlc apply` succeeds: Proceed to Step 2.
 
 > [!NOTE]
-> **Governance Level & Single PR Flow (L0 / L1)**:
-> For changes evaluated as `level: L0` or `level: L1`, prior merging of a Spec PR to the protected branch is waived. `asdlc apply` immediately unblocks local TDD implementation, allowing source code and spec delta to be submitted together in a Single PR.
+> **Governance Level & Single PR Flow (Track B: L0 / L1)**:
+> For changes evaluated as `level: L0` or `level: L1` (under `supervised` or `auto` without `spec-first` override), separate Spec PR and `asdlc approve` are **waived**. `asdlc apply` immediately unblocks local TDD implementation, automatically transitions status to `ready_for_impl` in-place, and allows source code and spec delta to be submitted together in a Single PR. (In `supervised` mode, human Lead sign-off occurs at the single PR merge).
 
 
 ### Step 2: Read `tasks.md` and Ground Context
 1. Open and read `openspec/changes/<CHANGE_ID>/tasks.md`.
 2. Inspect the spec requirements in `openspec/changes/<CHANGE_ID>/specs/**/*.md` to understand the acceptance criteria (`AC<n>`) and required test mappings (`(test: <path>)`).
 3. Identify the next unchecked task (`- [ ]`).
+4. **Sync to Host Todo UI**: Run `asdlc status <CHANGE_ID> --json` and inspect `.tasks` (`[{ id, text, done, verified, section }]`). If `.tasks` is missing or empty, or your host has no native Todo/Plan tool, skip silently without failing or inventing tasks. Otherwise send the **full list** to your host's native tool using the mapping below (first `done: false` → `in_progress`, remaining `done: false` → `pending`):
+   - **Claude Code (`TodoWrite`)**: `{ content: text, status: 'pending' | 'in_progress' | 'completed', activeForm }`
+   - **OpenCode (`todowrite`)**: `{ id, content: text, status: 'pending' | 'in_progress' | 'completed', priority: 'medium' }`
+   - **Codex (`update_plan`)**: `{ plan: [{ step: text, status: 'pending' | 'in_progress' | 'completed' }] }`
+   - **Antigravity (`update_steps`)**: `{ title, status: 'pending' | 'in_progress' | 'done' }` (note `done`, NOT `completed`; summarize each `title` to 2–6 plain imperative words without task IDs or code identifiers; group by `section` if > 12 tasks or pad with guard/verify steps if < 3 so count stays within 3–12).
 
 ### Step 3: The Task-Level TDD Loop (Per Task)
 
@@ -63,11 +68,16 @@ For every task in `tasks.md`, execute this exact 5-phase loop:
 
 #### Phase C: REFACTOR & CONVERGE
 1. Clean up implementation, adhere to repo standards, remove dead code.
-2. Re-run all existing tests to ensure no regressions.
-3. **Converge Protocol:** If reality disagrees with the spec during implementation:
+2. **Left-Shift Quality Rules (Mandatory before marking a task complete)**:
+   - **Negative / Boundary Coverage**: Every AC test must exercise the **changed production code** (never a stub or mock of the SUT) and assert at least one failure, disabled, or boundary path (not merely "no `AttributeError`" or `isinstance(..., list)`).
+   - **10-Second Mutation Sanity Check**: Verify mentally (or by quick toggle) that reverting your production change causes the new test to **FAIL**.
+   - **Production Call-Site Wiring**: Whenever changing a tool/helper signature or behavior, grep its production callers and verify argument names, return types, and call semantics match end-to-end.
+3. Re-run all existing tests to ensure no regressions.
+4. **Converge Protocol:** If reality disagrees with the spec during implementation:
    - **Type A (Implementation error):** Write reproducing test, append fix task, remain in PR.
    - **Type B (Missing test):** Add missing test, remain in PR.
    - **Type C (Spec gap/conflict):** **STOP**. Never silently edit locked spec files (`proposal.md`, `specs/**`). Report `SPEC_GAP` to the user and approver.
+   - **Converge Todo Re-Sync:** Whenever Type A or Type B appends a new task to `tasks.md`, immediately re-read `asdlc status <CHANGE_ID> --json` and send the full updated `.tasks` list to your host's native Todo tool (skip silently if `.tasks` is absent) so newly converged tasks appear immediately.
 
 #### Phase D: Record Evidence & Check Box
 1. Under the completed task in `tasks.md`, record the test run command and output:
@@ -78,6 +88,7 @@ For every task in `tasks.md`, execute this exact 5-phase loop:
      - evidence: `npm test` -> PASS (all 35 passed)
    ```
 2. Mark the checkbox `- [x]`.
+3. Send the full updated task list to your host's native Todo/Plan tool using the Step 2 schema mapping (`done` on Antigravity `update_steps`, `completed` on `TodoWrite`/`todowrite`/`update_plan`).
 
 ---
 
@@ -113,17 +124,24 @@ Verify that all checks pass:
 - `flow-state`
 - `tasks-complete`
 - `test-presence` (diff contains tests alongside source code)
+- `anti-test-weakening` (no deleted or newly skipped tests)
+- `test-fidelity` (no mock-only tests importing zero production modules)
+- `spec-symbol-grounding` (cited production paths exist and source code is touched)
+- `scope-creep-guard` (no undeclared shared config/workflow/governance modifications)
 - `tdd-evidence` (tasks have valid verification statements/evidence)
 - `BDD + acceptance criteria`
 - `openspec-validate`
 
 If any check fails, resolve the issue locally within the TDD loop and re-run `asdlc verify <CHANGE_ID>`.
 
+#### Pre-Flight Ownership Note (Before Opening PR)
+Do not duplicate pre-flight reviews across stages: `asdlc-pr` owns the single **Subagent Empirical Pre-Flight** right before pushing (or run it once here only when `--auto-pr` is active, and skip repeating it in `asdlc-pr`).
+
 ---
 
 ### Step 5: Implementation Complete & Submission Protocol (Dual-Mode Authority)
 
-Once all tasks in `tasks.md` are marked complete with captured evidence and local `asdlc verify <CHANGE_ID>` passes (all 12 verification gates exit 0), determine the submission path based on explicit authority:
+Once all tasks in `tasks.md` are marked complete with captured evidence and local `asdlc verify <CHANGE_ID>` passes (all verification gates exit 0), determine the submission path based on explicit authority:
 
 #### Path A: Default Local Mode (Safe Default, `autoPr: false` or unspecified)
 > [!CAUTION]
@@ -151,3 +169,24 @@ Once all tasks in `tasks.md` are marked complete with captured evidence and loca
 >    asdlc pr <CHANGE_ID> <targetBranch>
 >    ```
 > 3. Provide the resulting PR link to the user and announce readiness for AI / Human Implementation Review.
+
+---
+
+## Workflow B: Autonomous PR Review Feedback Loop (`--from-pr`)
+
+When the user asks to fix PR review comments (e.g., `"fix comments on PR #44"` or `/asdlc:apply <CHANGE_ID> --from-pr 44`), execute the 4-way semantic triage protocol:
+
+1. **Fetch & Triage Unresolved Threads**:
+   ```powershell
+   asdlc apply <CHANGE_ID> --from-pr #<PR_NUMBER> --agent
+   ```
+   This fetches GraphQL `reviewThreads`, PR comments, and `reviewDecision`, and computes the current round (`Round <N> of 3`) from `<!-- asdlc:review-round:<N> -->` anchors and `(ref: #PRRT_...)` commit trailers.
+2. **Execute Per-Category Actions**:
+   - **`SUGGESTION_BLOCK` (Category B)**: Apply the exact ```suggestion diff, run tests, commit with `fix(review): <summary> (ref: #<threadId>)`, and resolve the thread with the commit SHA.
+   - **`ACTION_REQUIRED` (Category A)**: Enter the TDD loop (add/update test assertions, fix implementation, run `asdlc verify <CHANGE_ID>`), commit with `(ref: #<threadId>)`, and reply with the commit SHA before resolving.
+   - **`INFORMATIONAL_QUESTION` (Category C)**: Formulate a technical answer grounded in `design.md` / `specs/**` and reply directly to the thread. **Do NOT mutate code and do NOT resolve the thread.**
+   - **`NON_ACTIONABLE` (Category D)**: Safely ignore pure praise/acknowledgments without empty commits.
+3. **Constitutional Guard (`SPEC_CONFLICT` / Disputed Threads)**:
+   - If a review comment contradicts the locked (`specSha`) specification in `proposal.md` or `specs/**`:
+   - **STRICTLY FORBIDDEN** from editing locked specs or self-resolving the thread (`Player != Referee`).
+   - Reply citing the exact approved spec section, leave the thread **unresolved** (`disputed: true`), and attach the `asdlc:needs-human-arbitration` label so the human Tech Lead arbitrates.

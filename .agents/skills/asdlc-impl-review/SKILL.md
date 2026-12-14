@@ -1,9 +1,11 @@
 ---
 name: asdlc-impl-review
-description: "Independent AI Implementation Review (Stage 6.5): evaluate an Impl PR for spec conformance, code quality, test fidelity, and production readiness before human lead approval. Incorporates Anthropic code review principles (anti-thrashing convergence, 3-round cap, repo-level REVIEW.md contracts, introduced-vs-preexisting defect attribution, and risk tiering). Accepts a GitHub PR URL or local CHANGE_ID."
+description: "Comprehensive code review & independent implementation review (Stage 6.5). Evaluates any PR, code review request, or local change for spec conformance, bug classes, code quality, test fidelity, and production readiness. Triggers on 'review PR', 'code review', 'impl review', PR URLs (https://github.com/.../pull/...), PR numbers (#N), or local CHANGE_ID. Supports standalone PR-only review without requiring local repo checkout or OpenSpec artifacts."
 aliases:
   - impl-review
   - code-review-asdlc
+  - pr-review
+  - code-review
 ---
 
 # /asdlc:impl-review — Independent Implementation Review Agent
@@ -26,16 +28,21 @@ Drawing from Anthropic's engineering practices for scaling AI code reviews, this
 
 > [!IMPORTANT]
 > **Scope**: Reviews *implementation conformance and code quality* — spec adherence, test rigor, architecture, and production safety.
-> Requires `asdlc test <CHANGE_ID>` and `asdlc verify <CHANGE_ID>` to have passed before this review can issue an APPROVE verdict.
+> When reviewing an OpenSpec change, requires `asdlc test <CHANGE_ID>` and `asdlc verify <CHANGE_ID>` to have passed before this review can issue an APPROVE verdict. For standalone PRs without OpenSpec artifacts, checks CI status (`gh pr checks`) and test coverage directly.
 > Does NOT review spec intent — that is `asdlc-spec-review`.
+>
+> **Output Routing Contract (PR vs. Local)**:
+> - **PR Mode** (invoked with a PR URL, PR number, or via CI PR trigger): **Post the review comment directly to the PR** via `gh pr comment` — **NEVER pause to ask the user whether to post comments**.
+> - **Local Mode** (invoked with `<CHANGE_ID>` only, no PR context): **Print the formatted review report directly** in your response; do NOT run `gh pr comment`.
 
 ---
 
 ## Invocation & Triggers
 
 This skill can be invoked:
-1. **Locally by an independent agent**: `/asdlc:impl-review <CHANGE_ID>`
-2. **Automatically on PRs** carrying the `asdlc:impl-review` label via PR automation workflows:
+1. **Interactive Prompt**: Whenever the user asks to "review PR", "code review", "review this PR", passes a GitHub/GitLab PR URL (`https://github.com/owner/repo/pull/123`), or gives a PR number (`#123`).
+2. **Locally by an independent agent**: `/asdlc:impl-review <CHANGE_ID>` or `/asdlc:impl-review <PR_URL>`
+3. **Automatically on PRs** carrying the `asdlc:impl-review` label via PR automation workflows:
 
 ```yaml
 # GitHub Actions / PR Automation example
@@ -58,8 +65,8 @@ This skill can be invoked:
 Run the following commands to collect PR metadata, history, and repo review contracts:
 
 ```bash
-# 1. Fetch PR metadata and previous review comments
-gh pr view $PR_NUMBER --repo $REPO --json title,body,baseRefName,headRefName,headRefOid,comments,files
+# 1. Fetch PR metadata, previous review comments, and formal PR reviews
+gh pr view $PR_NUMBER --repo $REPO --json title,body,baseRefName,headRefName,headRefOid,comments,reviews,files
 
 # 2. Check for repository-level REVIEW.md contract from trusted base branch
 # Checked in order: .asdlc/REVIEW.md -> openspec/REVIEW.md -> REVIEW.md
@@ -74,12 +81,13 @@ Extract from the PR body, comments, and repo contract:
 - `CHANGE_ID` from the `**Change ID**:` field or branch name (`asdlc/impl/<CHANGE_ID>`)
 - `specSha` from `.openspec.yaml` (read from base branch or PR files)
 - `headRefOid`: Current commit SHA under review
-- `reviewRound`: Count previous `## 🤖 AI Implementation Review` comments on this PR:
-  - If 0 previous comments → **Round 1 (Initial Review)**
-  - If 1 previous comment → **Round 2 (Re-review)**
-  - If 2 previous comments → **Round 3 (Final Automated Round)**
-  - If 3+ previous comments → **ESCALATED TO HUMAN** (Anti-thrashing limit reached: do NOT post another review comment; set CI status to failure pointing to previous escalation).
-- `lastReviewedSha`: Extracted from the `> **Commit SHA**:` line of the most recent AI review comment.
+- `reviewRound`: Inspect **both** `comments` and `reviews` on the PR for `<!-- asdlc:review-round:(\d+) -->` anchors (falling back to counting `## 🤖 AI Implementation Review` entries if an anchor is missing). Let `maxRound` be the highest round found (0 if none):
+  - If `maxRound == 0` → **Round 1 (Initial Review)** (`reviewRound = 1`)
+  - If `maxRound == 1` → **Round 2 (Re-review)** (`reviewRound = 2`)
+  - If `maxRound == 2` → **Round 3 (Final Automated Round)** (`reviewRound = 3`)
+  - If `maxRound >= 3` → **ESCALATED TO HUMAN** (Anti-thrashing limit reached: do NOT post another review comment; set CI status to failure pointing to previous escalation).
+- `lastReviewedSha`: Extracted from the `> **Commit SHA**:` line of the most recent AI review across **both** `comments` and `reviews` (ordered by `createdAt` / `submittedAt`). **Idempotency guard**: if `lastReviewedSha == headRefOid`, do NOT re-review or post a duplicate review for the same commit.
+- `previousTier`: Extracted from `> **Risk Tier**:` of the most recent AI review. On Round 2+, inherit `previousTier` unless the incremental diff (`lastReviewedSha...headRefOid`) modifies higher-risk/governance files (`REVIEW.md`, `.openspec.yaml`, auth/billing, etc.).
 
 #### Repository Review Contract (`REVIEW.md`)
 If a `REVIEW.md` exists on the base branch, parse and enforce its declared specifications:
@@ -96,19 +104,21 @@ Classify the PR into one of three risk tiers based on files changed (**highest-r
 - **Tier 3 (High Risk)**: Auth/security, payment/billing, cryptography, DB migrations, core CI/governance engine, or **any PR modifying `REVIEW.md` or governance files**.
   *Protocol*: Rigorous scrutiny, failure-mode analysis, strict zero-tolerance for untested edge cases, mandatory human lead sign-off. Flag governance modification explicitly in the review body.
 
-#### Read Approved Spec Ground Truth
+#### Read Approved Spec Ground Truth (if available)
 ```bash
-# Read the approved spec from the base branch
-git show origin/<baseRefName>:openspec/changes/<CHANGE_ID>/specs/<capability>/spec.md
-git show origin/<baseRefName>:openspec/changes/<CHANGE_ID>/tasks.md
+# Read the approved spec from the base branch (when CHANGE_ID / OpenSpec is used)
+git show origin/<baseRefName>:openspec/changes/<CHANGE_ID>/specs/<capability>/spec.md 2>/dev/null || true
+git show origin/<baseRefName>:openspec/changes/<CHANGE_ID>/tasks.md 2>/dev/null || true
 
-# Execute Acceptance Tests in CI (Player != Referee gate)
-asdlc test <CHANGE_ID> --json
+# Execute Acceptance Tests in CI (Player != Referee gate) when local checkout and asdlc are available
+asdlc test <CHANGE_ID> --json 2>/dev/null || true
 ```
 
 > [!NOTE]
-> Read the **spec first**, then the implementation diff. The spec is the ground truth; the code is the candidate.
-> Enforce **Player ≠ Referee**: CI executes `asdlc test <CHANGE_ID> --json` independently rather than trusting claims in `tasks.md`.
+> **OpenSpec vs. Standalone PR Mode**:
+> - If the repository uses OpenSpec / changesets (`openspec/changes/<CHANGE_ID>`), read the **spec first**, then the implementation diff. The spec is the ground truth; the code is the candidate.
+> - If this is a standalone PR without OpenSpec artifacts or local clone (e.g. reviewed via PR URL only), derive requirements directly from the PR title, PR description, linked issue context, and repository `REVIEW.md` contract. Lack of an OpenSpec `CHANGE_ID` **NEVER blocks** reviewing the PR.
+> - Enforce **Player ≠ Referee**: When local checkout exists, CI executes `asdlc test <CHANGE_ID> --json` independently rather than trusting claims in `tasks.md`. In standalone PR-only mode, inspect CI test run checks via `gh pr checks $PR_NUMBER --repo $REPO`.
 
 ---
 
@@ -214,9 +224,31 @@ Every finding must follow a structured schema with explicit defect attribution s
 
 ---
 
-### Step 5: Post PR Comment
+### Step 5: Deliver Review (Post PR Comment or Print Locally)
 
-Compose the review markdown and post it as a PR comment using the GitHub API:
+Compose the review using the markdown format below, then deliver it according to the invocation mode:
+
+- **If reviewing a PR** (PR URL, PR number, or CI PR trigger): **Post the review directly** without asking the user for confirmation:
+  - **Preferred (when inline file/line findings exist or reviewing a teammate's PR)**: Submit a formal GitHub PR Review via `gh api repos/$REPO/pulls/$PR_NUMBER/reviews --input -` (note: GitHub forbids `APPROVE`/`REQUEST_CHANGES` on your own PR — in that case, use `event: "COMMENT"` or fall back to `gh pr comment`):
+
+```bash
+gh api repos/$REPO/pulls/$PR_NUMBER/reviews --input - <<'EOF'
+{
+  "commit_id": "<headRefOid>",
+  "event": "REQUEST_CHANGES",
+  "body": "<!-- asdlc:review-round:<round> -->\n## 🤖 AI Implementation Review — `<CHANGE_ID>`\n...",
+  "comments": [
+    {
+      "path": "src/example.js",
+      "line": 42,
+      "side": "RIGHT",
+      "body": "**[Blocker: Introduced]** `R<round>-#1`: <defect and required fix>"
+    }
+  ]
+}
+EOF
+```
+  - **Standard / Fallback**: Post the structured review as a PR comment:
 
 ```bash
 gh pr comment $PR_NUMBER --repo $REPO --body "$(cat <<'EOF'
@@ -225,9 +257,12 @@ EOF
 )"
 ```
 
-Format the comment body strictly as:
+- **If reviewing locally** (`<CHANGE_ID>` only, no PR): **Print the formatted review markdown directly** in your response and skip `gh pr comment` and Step 6.
+
+Format the comment body strictly as (keeping the hidden `<!-- asdlc:review-round:<round> -->` anchor on line 1 for deterministic triage round tracking):
 
 ~~~markdown
+<!-- asdlc:review-round:<round> -->
 ## 🤖 AI Implementation Review — `<CHANGE_ID>`
 
 > **Reviewer**: AI Independent Implementation Reviewer (`asdlc-impl-review`)

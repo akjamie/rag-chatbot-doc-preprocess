@@ -2,7 +2,7 @@ app:
   models:
     embedding:
       type: "huggingface"
-      model: "BAAI/bge-large-en-v1.5"
+      model: "BAAI/bge-m3"
     llm:
 #      type: "huggingface"
 #      model: "meta-llama/Llama-2-13b-chat-hf"
@@ -23,7 +23,7 @@ app:
 #      model: "llama3.1"
     rerank:
       type: "bge"
-      model: "BAAI/bge-reranker-large"
+      model: "BAAI/bge-reranker-v2-m3"
   embedding:
     input_path: "./data/input"
     staging_path: "./data/staging"
@@ -33,12 +33,14 @@ app:
     vector_store:
       enabled: true
       type: "qdrant"
-      collection_name: "rag_docs"
+      collection_name: "rag_docs_bge_m3"
       # type: "redis"
       # type: "pgvector"
     graph_store:
       enabled: true
       type: "neo4j"
+    hybrid_indexing:
+      enabled: true
   proxy:
     enabled: true
     no_proxy: "localhost,127.0.0.1"

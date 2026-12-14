@@ -85,7 +85,14 @@ app.add_middleware(
     expose_headers=["X-Session-Id", "X-Request-Id", "X-User-Id"],
 )
 
+from api.auth import get_auth_config
+
 app.include_router(embedding_router, prefix="/embedding")
+
+
+@app.get("/auth/config")
+def auth_config():
+    return get_auth_config()
 
 
 if __name__ == "__main__":
