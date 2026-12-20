@@ -917,16 +917,26 @@ def search_knowledge_base(payload: SearchRequest):
             points.sort(key=lambda p: p.score or 0.0, reverse=True)
         points = points[:candidate_k]
 
-    # Attach labels from IndexLog and apply label post-filter if requested
+    # Attach labels from IndexLog, deduplicate identical chunks, and apply label post-filter
+    import hashlib
     repo = IndexLogRepository(base_config.get_db_manager())
     logs_cache = {}
     hits = []
+    seen_chunk_keys = set()
     required_labels = set(f.labels) if (f and f.labels) else set()
 
     for pt in points:
         pt_payload = pt.payload or {}
         meta = pt_payload.get("metadata", {}) or {}
         doc_id = meta.get("log_index_id") or meta.get("doc_id")
+        content = pt_payload.get("page_content", "") or ""
+        dedup_key = (
+            doc_id or meta.get("source", ""),
+            hashlib.sha1(content.strip().encode("utf-8")).hexdigest(),
+        )
+        if dedup_key in seen_chunk_keys:
+            continue
+        seen_chunk_keys.add(dedup_key)
         if doc_id and doc_id not in logs_cache:
             logs_cache[doc_id] = repo.find_by_id(doc_id)
         log_row = logs_cache.get(doc_id)
@@ -939,7 +949,7 @@ def search_knowledge_base(payload: SearchRequest):
             "doc_id": doc_id,
             "source": meta.get("source", ""),
             "source_type": meta.get("source_type", ""),
-            "content": pt_payload.get("page_content", ""),
+            "content": content,
             "labels": doc_labels,
             "vector_score": vec_score,
             "rerank_score": None,
