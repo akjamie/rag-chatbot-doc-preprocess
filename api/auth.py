@@ -18,6 +18,7 @@ class AuthUser:
     role: str  # "admin" | "member"
     auth_mode: str
     email: Optional[str] = None
+    name: Optional[str] = None
 
 
 def get_auth_mode() -> str:
@@ -116,7 +117,8 @@ def get_current_user(
 
     token = authorization.split(" ", 1)[1].strip()
     issuer = os.getenv("OIDC_ISSUER", "").strip()
-    audience = os.getenv("OIDC_AUDIENCE", "").strip() or os.getenv("OIDC_CLIENT_ID", "").strip()
+    raw_audience = os.getenv("OIDC_AUDIENCE", "").strip() or os.getenv("OIDC_CLIENT_ID", "").strip()
+    audiences = [a.strip() for a in raw_audience.split(",") if a.strip()]
     jwks_url = os.getenv("OIDC_JWKS_URL", "").strip()
 
     if not jwks_url and issuer:
@@ -138,10 +140,10 @@ def get_current_user(
         signing_key = _get_jwk_client(jwks_url).get_signing_key_from_jwt(token)
         decode_kwargs: Dict[str, Any] = {
             "algorithms": ["RS256", "RS384", "RS512", "ES256", "ES384"],
-            "options": {"verify_aud": bool(audience)},
+            "options": {"verify_aud": bool(audiences)},
         }
-        if audience:
-            decode_kwargs["audience"] = audience
+        if audiences:
+            decode_kwargs["audience"] = audiences if len(audiences) > 1 else audiences[0]
         if issuer:
             decode_kwargs["issuer"] = issuer
         claims = jwt.decode(token, signing_key.key, **decode_kwargs)
@@ -151,9 +153,21 @@ def get_current_user(
             detail=f"Invalid OIDC token: {exc}",
         ) from exc
 
-    uid = str(claims.get("sub") or claims.get("email") or "oidc-user")
+    uid = str(claims.get("sub") or "")
+    if not uid:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="OIDC token missing sub claim.",
+        )
     role = _extract_role_from_claims(claims)
-    return AuthUser(user_id=uid, role=role, auth_mode="oidc", email=claims.get("email"))
+    display_name = claims.get("name") or claims.get("preferred_username") or claims.get("email") or uid
+    return AuthUser(
+        user_id=uid,
+        role=role,
+        auth_mode="oidc",
+        email=claims.get("email"),
+        name=display_name,
+    )
 
 
 def require_admin(user: AuthUser = Depends(get_current_user)) -> AuthUser:
