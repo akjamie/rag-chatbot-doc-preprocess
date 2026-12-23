@@ -85,8 +85,13 @@ class CommonConfig:
         self.logger.debug(f"Embedding model: {self.config['app']['models']['embedding']}")
 
         if self.config["app"]["models"]["embedding"].get("type") == "huggingface":
+            model_name = self.config["app"]["models"]["embedding"].get("model")
+            service_url = os.getenv("EMBEDDING_SERVICE_URL", "").strip()
+            if service_url:
+                from utils.remote_inference import RemoteEmbeddingClient
+                return RemoteEmbeddingClient(base_url=service_url, model_name=model_name or "BAAI/bge-m3")
             from langchain_huggingface import HuggingFaceEmbeddings
-            return HuggingFaceEmbeddings(model_name=self.config["app"]["models"]["embedding"].get("model"))
+            return HuggingFaceEmbeddings(model_name=model_name)
 
         raise RuntimeError("Not found the embedding model type");
 
@@ -140,10 +145,15 @@ class CommonConfig:
 
     def _get_rerank_model(self):
         if getattr(self, "_rerank_model", None) is None:
-            from FlagEmbedding import FlagReranker
             rerank_cfg = self.config["app"]["models"].get("rerank", {})
             model_name = rerank_cfg.get("model", "BAAI/bge-reranker-v2-m3")
-            self._rerank_model = FlagReranker(model_name, use_fp16=False)
+            service_url = os.getenv("RERANK_SERVICE_URL", "").strip()
+            if service_url:
+                from utils.remote_inference import RemoteRerankerClient
+                self._rerank_model = RemoteRerankerClient(base_url=service_url, model_name=model_name)
+            else:
+                from FlagEmbedding import FlagReranker
+                self._rerank_model = FlagReranker(model_name, use_fp16=False)
         return self._rerank_model
 
     def get_embedding_config(self, key: str = None, default_value: Any = None) -> Any:
