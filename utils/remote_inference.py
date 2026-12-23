@@ -1,6 +1,6 @@
-"""HTTP client adapters for the shared BGE-M3 embedding & reranker service.
+"""HTTP client adapters for official HuggingFace Text Embeddings Inference (TEI).
 
-Allows rag-chatbot-doc-preprocess to share the exact same model instance as
+Allows rag-chatbot-doc-preprocess to share the exact same TEI BGE-M3 container as
 rag-chatbot via EMBEDDING_SERVICE_URL / RERANK_SERVICE_URL, avoiding duplicate
 memory usage and guaranteeing query/index embedding coordinate alignment.
 """
@@ -22,7 +22,7 @@ def _default_timeout() -> float:
 
 
 class RemoteEmbeddingClient:
-    """LangChain-compatible Embeddings client backed by POST /embed."""
+    """LangChain-compatible Embeddings client backed by TEI POST /embed."""
 
     def __init__(
         self,
@@ -39,22 +39,21 @@ class RemoteEmbeddingClient:
             return []
         url = f"{self.base_url}/embed"
         with httpx.Client(timeout=self.timeout) as client:
-            resp = client.post(url, json={"texts": list(texts), "normalize": True})
+            resp = client.post(url, json={"inputs": list(texts), "normalize": True})
             resp.raise_for_status()
             payload = resp.json()
-        embeddings = payload.get("embeddings")
-        if not isinstance(embeddings, list) or len(embeddings) != len(texts):
+        if not isinstance(payload, list) or len(payload) != len(texts):
             raise ValueError(
-                f"Invalid /embed response from {url}: expected {len(texts)} vectors"
+                f"Invalid TEI /embed response from {url}: expected {len(texts)} vectors"
             )
-        return embeddings
+        return payload
 
     def embed_query(self, text: str) -> List[float]:
         return self.embed_documents([text])[0]
 
 
 class RemoteRerankerClient:
-    """Reranker client matching FlagReranker.compute_score(pairs, normalize)."""
+    """Reranker backend backed by TEI POST /rerank (reordered to input index)."""
 
     def __init__(
         self,
@@ -71,21 +70,26 @@ class RemoteRerankerClient:
         pairs: Sequence[Tuple[str, str]],
         normalize: bool = True,
     ) -> List[float]:
+        del normalize  # TEI /rerank returns sigmoid-normalized scores by default
         if not pairs:
             return []
         query = pairs[0][0]
-        documents = [doc for _, doc in pairs]
+        texts = [doc for _, doc in pairs]
         url = f"{self.base_url}/rerank"
         with httpx.Client(timeout=self.timeout) as client:
             resp = client.post(
                 url,
-                json={"query": query, "documents": documents, "normalize": normalize},
+                json={"query": query, "texts": texts, "truncate": True},
             )
             resp.raise_for_status()
             payload = resp.json()
-        scores = payload.get("scores")
-        if not isinstance(scores, list) or len(scores) != len(documents):
+        if not isinstance(payload, list) or len(payload) != len(texts):
             raise ValueError(
-                f"Invalid /rerank response from {url}: expected {len(documents)} scores"
+                f"Invalid TEI /rerank response from {url}: expected {len(texts)} scores"
             )
-        return [float(s) for s in scores]
+        ordered = [0.0] * len(texts)
+        for item in payload:
+            idx = int(item["index"])
+            if 0 <= idx < len(texts):
+                ordered[idx] = float(item["score"])
+        return ordered
