@@ -1,5 +1,10 @@
 # Changelog
 
+## [2.1.0] - 2026-12-24
+
+### Added
+- **Environment Template**: Added secret-free `.env.example` aligned with the shared `v2.1.0` stack.
+
 ## [2.0.0] - 2026-12-21
 
 ### Added
